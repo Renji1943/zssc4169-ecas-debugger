@@ -1,0 +1,186 @@
+==============================================================
+ ZSSC4169 校准项 真板核验报告
+ 生成时间: 2026-12-22 17:27:05
+ 串口    : COM3
+==============================================================
+
+已连接 COM3
+产品码 0x69D3 | NVM ID 0A68A3632920
+芯片数据源: 产品内部: COM3
+
+==============================================================
+ 一、校准项逐条对照 (产品值 vs 配置文件值)
+==============================================================
+
+### 全桥压力  BR1 / FB   (Full-Bridge Measurement (BR1 + BR1_OFFSET))
+    瑞萨 GUI: 瑞萨 GUI 可选: PGA 增益 / ADC 量程平移 / 桥路 MUX-P,MUX-N 输入选择; BR1_OFFSET 的增益与量程为固定项 (必须与 BR1 相同, 手册 Table 1); AFEGAIN 检查 (FS_GAIN_1/2) 与连接检查 (FS_BR1PSC/NSC) 为可选的故障检查项。
+    PGA/量程  产品: PGA 9HEX→25.00×, 量程 0HEX→0.0625 (0x207=0x8640)
+    PGA/量程  配置[ECAS3.5M_20241024]: PGA 9HEX→25.00×, 量程 0HEX→0.0625 (0x207=0x8640)
+    PGA/量程  配置[ECAS3.5M_20260205(250bar-Zhou)_202600306]: PGA 9HEX→25.00×, 量程 1HEX→0.1250 (0x207=0x8650)
+    PGA/量程  配置[PS200_20261106]: PGA 8HEX→17.30×, 量程 1HEX→0.1250 (0x207=0x8610)
+    标记   项目                         地址       产品值      XML1     XML2     中间值(产品)
+    =≠≠  MeasBr1Gain                0x207  0x8640   0x8640   0x8650   25.00×
+    =≠≠  MeasBr1Rngsh               0x207  0x8640   0x8640   0x8650   0.0625
+    ===  MeasBr1MuxNSel             0x208  0x0800   0x0800   0x0800   BR1N
+    ===  MeasBr1MuxPSel             0x208  0x0800   0x0800   0x0800   BR1P
+    =≠≠  MeasBr1OffsetGain          0x20D  0x0E40   0x0E40   0x0E50   25.00×
+    =≠≠  MeasBr1OffsetRngsh         0x20D  0x0E40   0x0E40   0x0E50   0.0625
+    =≠≠  MeasFsGain1Gain            0x20F  0x1E40   0x1E40   0x1E50   25.00×
+    =≠≠  MeasFsGain1Rngsh           0x20F  0x1E40   0x1E40   0x1E50   0.0625
+    =≠≠  MeasFsGain2Gain            0x211  0x1E40   0x1E40   0x1E50   25.00×
+    =≠≠  MeasFsGain2Rngsh           0x211  0x1E40   0x1E40   0x1E50   0.0625
+    ===  MeasFsBr1PScMuxNSel        0x214  0xA026   0xA026   0xA026   码4
+    ===  MeasFsBr1NScMuxNSel        0x216  0xA0A6   0xA0A6   0xA0A6   码4
+    ≠=≠  fb_wl3..wl0                0x04B  0x00B0   0x03B1   0x00B0   w=[0 11 0 0]
+    ===  fb_cl3..cl0                0x04C  0x0000   0x0000   0x0000   C=[0 1 0 0]
+    ≠≠≠  fb_wo2..wo0                0x041  0x0666   0x0DC9   0x0006   w=[6 6 6]
+    ≠≠≠  fb_co2..co0                0x042  0xA3CE   0xAA74   0x0000   C=[-0.07121 0.04502 -0.04502]
+    ≠≠≠  fb_wg2..wg0                0x046  0x0999   0x0DC6   0x0009   w=[9 9 9]
+    ≠≠≠  fb_cg2..cg0                0x047  0x9F5D   0xA1D5   0x0000   C=[0.5166 -0.2771 -0.3775]
+
+### 半桥压力  FS_BRSCM / HB   (Half-Bridge Measurement (FS_BRSCM_p + _n + _AZ))
+    瑞萨 GUI: 瑞萨 GUI 可选: PGA 增益 / ADC 量程平移 / 半桥极性与 MUX-P,MUX-N 输入选择 (正/负极性); FS_BRSCM_AZ 的增益与量程为固定项 (须与 FS_BRSCM_p 相同, 手册 Table 2); FS_BRSCM_n (0x0F) 用于共模检查 Zbrscm 的差分来源。
+    PGA/量程  产品: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    PGA/量程  配置[ECAS3.5M_20241024]: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    PGA/量程  配置[ECAS3.5M_20260205(250bar-Zhou)_202600306]: PGA 10HEX→33.20×, 量程 2HEX→0.2500 (0x205=0x1EA5)
+    PGA/量程  配置[PS200_20261106]: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    标记   项目                         地址       产品值      XML1     XML2     中间值(产品)
+    =≠=  MeasFsBrscmPGain           0x205  0x1E25   0x1E25   0x1EA5   17.30×
+    =≠=  MeasFsBrscmPRngsh          0x205  0x1E25   0x1E25   0x1EA5   0.2500
+    ===  MeasFsBrscmPMuxPSel        0x206  0x2003   0x2003   0x2003   BR1P
+    ===  MeasFsBrscmNMuxNSel        0x206  0x2003   0x2003   0x2003   内部半桥参考 (VTOP-VBOT)/2
+    =≠=  MeasFsBrscmOffsetGain      0x221  0x9E25   0x9E25   0x9EA5   17.30×
+    =≠=  MeasFsBrscmOffsetRngsh     0x221  0x9E25   0x9E25   0x9EA5   0.2500
+    =≠=  MeasFsBrscmNGain           0x223  0x1E25   0x1E25   0x1EA5   17.30×
+    =≠=  MeasFsBrscmNRngsh          0x223  0x1E25   0x1E25   0x1EA5   0.2500
+    ===  MeasFsBrscmNMuxPSel2       0x224  0x0A03   0x0A03   0x0A03   内部半桥参考 (VTOP-VBOT)/2
+    ===  MeasFsBrscmNMuxNSel2       0x224  0x0A03   0x0A03   0x0A03   BR1N
+    ==≠  hb_wl3..wl0                0x05B  0x00B0   0x00B0   0x00B0   w=[0 11 0 0]
+    ===  hb_cl3..cl0                0x05C  0x0000   0x0000   0x0000   C=[0 1 0 0]
+    =≠≠  hb_wo2..wo0                0x051  0x0007   0x0007   0x0009   w=[7 0 0]
+    ===  hb_co2..co0                0x052  0x0000   0x0000   0x0000   C=[-0.2144 0 0]
+    =≠≠  hb_wg2..wg0                0x056  0x0009   0x0009   0x0008   w=[9 0 0]
+    ===  hb_cg2..cg0                0x057  0x0000   0x0000   0x0000   C=[0.5663 0 0]
+
+### 桥路共模  BRSCM (共模压力/泄漏检查)   (Bridge Sensor Common Mode (BRSCMRNG 故障检查))
+    瑞萨 GUI: 瑞萨 GUI 可选: BRSC/HBRSC 共模检查输入地址 (Cond2InAddr / Cond61InAddr); 共模失调/增益补偿系数 (c_brscm_o*/c_brscm_g*) 属校准生成项; BRSCMRNG 上下限由校准计算得到; AFE 增益/量程与半桥共用 (固定项)。
+    PGA/量程  产品: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    PGA/量程  配置[ECAS3.5M_20241024]: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    PGA/量程  配置[ECAS3.5M_20260205(250bar-Zhou)_202600306]: PGA 10HEX→33.20×, 量程 2HEX→0.2500 (0x205=0x1EA5)
+    PGA/量程  配置[PS200_20261106]: PGA 8HEX→17.30×, 量程 2HEX→0.2500 (0x205=0x1E25)
+    标记   项目                         地址       产品值      XML1     XML2     中间值(产品)
+    ===  w_brscm_o*                 0x061  0x0004   0x0004   0x0004   ao=-0.8008 bo=0 co=0 do=0
+    ===  c_brscm_o0..o3             0x062  0x0000   0x0000   0x0000   o0=9980 o1=0000 o2=0000 o3=0000
+    ===  w_brscm_g*                 0x067  0x000A   0x000A   0x000A   ag=0.5 bg=0 cg=0 dg=0
+    ===  c_brscm_g0..g3             0x068  0x0000   0x0000   0x0000   g0=3FFF g1=0000 g2=0000 g3=0000
+    ===  Cond2InAddr                0x1F3  0x4A08   0x4A08   0x4A08   0x008
+    ===  Cond61InAddr               0x179  0x4807   0x4807   0x4807   0x007
+    ===  RangeBrscmrngLow           0x078  0xFD2A   0xFD2A   0xFD2A   64810
+    ===  RangeBrscmrngHigh          0x079  0x02D6   0x02D6   0x02D6   726
+    =≠=  MeasFsBrscmPGain           0x205  0x1E25   0x1E25   0x1EA5   17.30×
+    =≠=  MeasFsBrscmPRngsh          0x205  0x1E25   0x1E25   0x1EA5   0.2500
+
+### 外部温度  T_EXT1 (二极管)   (External Temperature Measurement (T_EXT1))
+    瑞萨 GUI: 瑞萨 GUI 可选: PGA 增益 / ADC 量程平移 / AFE 带隙缓冲增益 / 传感器输入选择 (MeasTExt1MuxNsel: BHEX=TS1, CHEX=TS2) / 二极管恒流源使能与模式 (Ts1CurEna/Ts2CurEna/Ts1CurMd/Ts2CurMd); CondTempSource 选择用本通道还是片内 PTAT 做补偿。
+    PGA/量程  产品: PGA 4HEX→4.31×, 量程 0HEX→0.0625 (0x20B=0x5D07)
+    PGA/量程  配置[ECAS3.5M_20241024]: PGA 4HEX→4.31×, 量程 0HEX→0.0625 (0x20B=0x5D07)
+    PGA/量程  配置[ECAS3.5M_20260205(250bar-Zhou)_202600306]: PGA 4HEX→4.31×, 量程 0HEX→0.0625 (0x20B=0x5D07)
+    PGA/量程  配置[PS200_20261106]: PGA 4HEX→4.31×, 量程 0HEX→0.0625 (0x20B=0x5D07)
+    标记   项目                         地址       产品值      XML1     XML2     中间值(产品)
+    ===  MeasTExt1Gain              0x20B  0x5D07   0x5D07   0x5D07   4.31×
+    ===  MeasTExt1Rngsh             0x20B  0x5D07   0x5D07   0x5D07   0.0625
+    ===  MeasTExt1AfebgBufGain      0x20C  0x5D10   0x5D10   0x5D10   位15=0
+    ===  MeasTExt1MuxNsel           0x20C  0x5D10   0x5D10   0x5D10   TS1 引脚 (二极管/RTD)
+    ===  tse_temp_n                 0x071  0x0002   0x0002   0x0002   2
+    ==≠  w_tse_0/1/2                0x072  0x08A9   0x08A9   0x08A9   w=[9 10 8]
+    ==≠  c_tse_0/1/2                0x073  0x8F38   0x8F38   0x8F38   C=[0.7357 -0.8011 -0.2203]
+    ===  Ts1CurEna                  0x243  0x0059   0x0059   0x0059   位3=1
+    ===  Ts1CurMd                   0x243  0x0059   0x0059   0x0059   位4=1
+    ===  Ts2CurEna                  0x243  0x0059   0x0059   0x0059   位5=0
+    ===  Ts2CurMd                   0x243  0x0059   0x0059   0x0059   位6=1
+    ==≠  CondTempSource             0x16F  0x5030   0x5030   0x5030   外部温度传感器 (0x25 T_ext)
+
+### 芯片内部温度  PTAT / IcT   (On-chip PTAT Sensor (默认配置))
+    瑞萨 GUI: 手册 3.4: 片内 PTAT 测量任务按集成传感器元件的默认设置配置, 瑞萨 GUI 中无独立可调项 (隐藏/固定); 仅当 CondTempSource=2EHEX 时本通道参与压力补偿; IcT 多项式系数 (0x06C~0x070) 由校准生成。
+    PGA/量程  产品: — (未读取)
+    PGA/量程  配置[ECAS3.5M_20241024]: — (未读取)
+    PGA/量程  配置[ECAS3.5M_20260205(250bar-Zhou)_202600306]: — (未读取)
+    PGA/量程  配置[PS200_20261106]: — (未读取)
+    标记   项目                         地址       产品值      XML1     XML2     中间值(产品)
+    ===  PTAT 测量任务                  0x000  —        —        —        固定项
+    ==≠  CondTempSource             0x16F  0x5030   0x5030   0x5030   外部温度传感器 (0x25 T_ext)
+    ===  ic_temp_n                  0x06C  0x0002   0x0002   0x0002   2
+    ===  w_tsi_0/1/2                0x06D  0x00C9   0x00C9   0x00C9   w=[9 12 0]
+    ===  c_tsi_0/1/2                0x06E  0x0000   0x0000   0x0000   C=[-0.6086 1.952 0]
+
+==============================================================
+ 二、原始量换算 (VSENS = 5.0 V, 源: 芯片输出内存)
+==============================================================
+
+### 全桥压力  BR1 / FB
+    原始 FB_raw (0x01)      : 2910  (0x0B5E)
+    自动归零 FB_AZ (0x04)   : 56  (0x0038)
+    净计数 raw−AZ          : 2854   → p = 2854/2^15 = 0.087097
+    VADC_IN = VSENS·p       : 0.435486 V   (VSENS = 5.0 V)
+    ΔV 桥路差分电压        : 4.9194 mV   [按 aPGA=25.00, rsADC=0.0625 (芯片)]
+    调理输出 0x11 FB OP     : 790  → 2.4109 bar
+
+### 半桥压力  FS_BRSCM / HB
+    原始 FS_BRSCM_p (0x00)   : 8516  (0x2144)
+    自动归零 FS_BRSCM_AZ(0x0E): 8  (0x0008)
+    第二次半桥 FS_BRSCM_n(0x0F): 8444  (0x20FC)
+    净计数 p−AZ             : 8508   → p = 8508/2^15 = 0.259644
+    VADC_IN = VSENS·p       : 1.298218 V
+    ΔV 半桥差分电压        : 2.7872 mV   [按 aPGA=17.30, rsADC=0.2500 (芯片)]
+    共模 Zbrscm=(0x00−0x0F)/2: 36.0   (手册 7.3.1.4)
+    调理输出 0x15 HB OP     : 1308
+
+### 桥路共模  BRSCM (共模压力/泄漏检查)
+    FS_BRSCM_p (0x00)      : 8516
+    FS_BRSCM_n (0x0F)      : 8444
+    FS_BRSCM_AZ (0x0E)     : 8
+    Zbrscm=(p−n)/2         : 36.0   → 归一化 0.001099
+    共模输入电压(反算)     : -0.071937 V   [按 aPGA=17.30, rsADC=0.2500 (芯片)]
+    0x37 brscm_mean        : 36  (桥路共模电压原始值)
+    0x39 brscm_debug       : -374  (共模调理调试值)
+
+### 外部温度  T_EXT1 (二极管)
+    原始 T_EXT1 raw (0x03)   : 19896  (0x4DB8)
+    归一化 t = raw/2^15     : 0.607178
+    传感器侧输入电压(反算)  : 0.631877 V   [按 aPGA=4.31, rsADC=0.0625 (芯片)]
+    ExtT 多项式温度        : 16.810 °C   [XML 系数]
+    调理输出 0x25 T_ext     : 5508  → 16.809 °C
+
+### 芯片内部温度  PTAT / IcT
+    原始 PTAT raw (0x02)     : 15156  (0x3B34)
+    归一化 t = raw/2^15     : 0.462524
+    IcT 多项式温度         : 29.419 °C   [XML 系数]
+    调理输出 0x23 T_int     : 9640  → 29.419 °C
+    PTAT 测量任务按默认设置配置, 无独立 Gain/Rngsh 可反算输入电压
+
+==============================================================
+ 三、多项式系数块: 真板 Data0 解码  vs  zssc4169_ecas_config 硬编码
+==============================================================
+  FB 线性化(主多项式)           w=[0 11 0 0 ] C=[0 1 0 0 ]
+                         config C=[0 1 0 0 ]  -> 一致
+  FB 增益                  w=[9 9 9 ] C=[0.516602 -0.277084 -0.377487 ]
+                         config C=[0.516602 -0.277084 -0.377487 ]  -> 一致
+  FB 失调                  w=[6 6 6 ] C=[-0.0712128 0.045023 -0.0450172 ]
+                         config C=[-0.0712128 0.045023 -0.0450172 ]  -> 一致
+  HB 线性化(主多项式)           w=[0 11 0 0 ] C=[0 1 0 0 ]
+                         config C=[0 1 0 0 ]  -> 一致
+  HB 增益                  w=[9 0 0 ] C=[0.566284 0 0 ]
+                         config C=[0.566284 0 0 ]  -> 一致
+  HB 失调                  w=[7 0 0 ] C=[-0.214409 0 0 ]
+                         config C=[-0.214409 0 0 ]  -> 一致
+  IcT 温度                 w=[9 12 0 ] C=[-0.608612 1.9519 0 ]
+                         config C=[-0.608612 1.9519 0 ]  -> 一致
+  ExtT 温度                w=[9 10 8 ] C=[0.735687 -0.801056 -0.220276 ]
+                         config C=[0.735687 -0.801056 -0.220276 ]  -> 一致
+
+==============================================================
+ 结论
+==============================================================
+  * zssc4169_ecas_config 硬编码系数与真板 Data0 完全一致。
+  * 校准页"配置文件值"列与"产品值"列的差异, 以上面各表的 "≠" 标记为准。
+
