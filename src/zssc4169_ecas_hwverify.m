@@ -40,8 +40,8 @@ try
     tint  = s16(r(0x23)); text_ = s16(r(0x25)); tcomp = s16(r(0x28));
     fbop  = s16(r(0x11)); brnorm = r(0x2A); fc1raw = r(0x7A);
 
-    [~, IntM] = zssc4169_ecas_temp(traw,  hwCfg.channels.IcT);
-    [~, ExtM] = zssc4169_ecas_temp(texraw, hwCfg.channels.ExtT);
+    [IntNorm, IntM, IntRaw] = zssc4169_ecas_temp(traw,  hwCfg.channels.IcT);
+    [ExtNorm, ExtM, ExtRaw] = zssc4169_ecas_temp(texraw, hwCfg.channels.ExtT);
     cfgUse = cfg; cfgUse.channels = hwCfg.channels;
     Rm = zssc4169_ecas_model('FB_raw', s16(fbraw), 'FB_AZ', s16(fbaz), ...
         'T_raw', texraw, 'TempSource', 'ext', 'HB_raw', hbraw, 'HB_AZ', hbaz, ...
@@ -63,13 +63,14 @@ try
     fprintf(rep, '--- 温度链 (核心验证) ---\n');
     fprintf(rep, '  外部温度 0x03 raw = %d\n', texraw);
     fprintf(rep, '    t = raw/2^15 = %.9f\n', texraw/32768);
-    fprintf(rep, '    out = C0 + C1*t + C2*t^2 = %.9f\n', ExtM/100);
+    fprintf(rep, '    out = C0 + C1*t + C2*t^2 = %.9f  (归一化 %.4f%%, sentCnt=%.3f)\n', ...
+        ExtNorm, ExtNorm*100, ExtNorm*4096);
     fprintf(rep, '    0x25 = out*2^15 = %.4f   芯片 0x25 = %d   误差 = %+d LSB\n', ...
-        ExtM/100*32768, text_, round(ExtM/100*32768) - text_);
-    fprintf(rep, '    温度 = out*100 = %.4f °C   (芯片 0x25 折算 %.4f °C)\n', ...
-        ExtM, text_/32768*100);
+        ExtRaw, text_, round(ExtRaw) - text_);
+    fprintf(rep, '    温度(手册 Eq.8 SENT 温标) = %.4f °C   (芯片 0x25 折算 %.4f °C)\n', ...
+        ExtM, zssc4169_ecas_sent2deg(text_, hwCfg.channels.ExtT));
     fprintf(rep, '  片内温度 0x02 raw = %d -> 0x23 = %.4f   芯片 0x23 = %d   误差 = %+d LSB   (%.4f °C)\n', ...
-        traw, IntM/100*32768, tint, round(IntM/100*32768) - tint, IntM);
+        traw, IntRaw, tint, round(IntRaw) - tint, IntM);
     fprintf(rep, '  温度补偿源 0x28 = %d : %s\n\n', tcomp, ...
         tern(tcomp == text_, '= 0x25 (外部温度)', tern(tcomp == tint, '= 0x23 (片内温度)', '未匹配 0x25/0x23')));
 
@@ -84,8 +85,8 @@ try
         s16(r(0x15)), Rm.HB_OP, hbraw, hbaz);
 
     fprintf(rep, '--- 结论 ---\n');
-    e1 = round(ExtM/100*32768) - text_;
-    e2 = round(IntM/100*32768) - tint;
+    e1 = round(ExtRaw) - text_;
+    e2 = round(IntRaw) - tint;
     fprintf(rep, '  外部温度链 0x03->0x25 : %s (误差 %+d LSB)\n', verdict(e1, 2), e1);
     fprintf(rep, '  片内温度链 0x02->0x23 : %s (误差 %+d LSB)\n', verdict(e2, 2), e2);
     fprintf(rep, '  压力链 0x01->0x11      : %s (误差 %+d)\n', verdict(Rm.FB_OP - fbop, 3), Rm.FB_OP - fbop);
