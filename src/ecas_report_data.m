@@ -1,10 +1,16 @@
 function ecas_report_data(outFile)
 %ECAS_REPORT_DATA  Export numeric tables used by the summary PPT / Excel.
 cfg = zssc4169_ecas_config();
+% 汇总表/PPT 的示例与标定回代采用 XML 系数 (与 XML Targets 同源);
+% cfg.channels.FB 为 2026-12-22 按真板 Data0 回填的系数, 用于实板调试。
+cfgXml = cfg;
+cfgXml.channels.FB.primary = [-0.013722419738769531 1 0.013722419738769531 0];
+cfgXml.channels.FB.gain    = [0.717193603515625 -0.533966064453125 -0.03000354766845703];
+cfgXml.channels.FB.offset  = [-0.25567626953125 0.3013916015625 -0.045581817626953125];
 out = struct();
 
 % ---- 1) chain example: Vin=32.818 mV, 25 degC ----
-R = zssc4169_ecas_model('Vin_mV', 32.818, 'Temp_C', 25);
+R = zssc4169_ecas_model('Vin_mV', 32.818, 'Temp_C', 25, 'TempSource', 'ext', 'Config', cfgXml);
 e = struct();
 e.Vin_mV = R.Vin_mV;  e.VADC_IN = R.VADC_IN;  e.aPGA = R.aPGA; e.rsADC = R.rsADC;
 e.VSENS = R.VSENS;    e.FB_raw = R.FB_raw;    e.FB_raw_float = R.FB_raw_float;
@@ -23,7 +29,7 @@ sw = struct('Vin_mV', mv, 'FB_raw', zeros(size(mv)), 'p', zeros(size(mv)), ...
             'outNorm', zeros(size(mv)), 'physBar', zeros(size(mv)), ...
             'FB_OP', zeros(size(mv)), 'FC1', zeros(size(mv)), 'overRange', zeros(size(mv)));
 for k = 1:numel(mv)
-    r = zssc4169_ecas_model('Vin_mV', mv(k), 'Temp_C', 25);
+    r = zssc4169_ecas_model('Vin_mV', mv(k), 'Temp_C', 25, 'Config', cfgXml);
     sw.FB_raw(k) = r.FB_raw;  sw.p(k) = r.p;  sw.offset(k) = r.offset; sw.gain(k) = r.gain;
     sw.Z(k) = r.Z;  sw.outNorm(k) = r.outNorm;  sw.physBar(k) = r.physBar;
     sw.FB_OP(k) = r.FB_OP;  sw.FC1(k) = r.FC1;  sw.overRange(k) = double(r.overRange);
@@ -37,7 +43,7 @@ ts = struct('Temp_C', tc, 'T_raw', zeros(size(tc)), 'T_compRaw', zeros(size(tc))
             'outNorm', zeros(size(tc)), 'physBar', zeros(size(tc)), ...
             'FB_OP', zeros(size(tc)), 'FC1', zeros(size(tc)));
 for k = 1:numel(tc)
-    r = zssc4169_ecas_model('Vin_mV', 32.818, 'Temp_C', tc(k));
+    r = zssc4169_ecas_model('Vin_mV', 32.818, 'Temp_C', tc(k), 'TempSource', 'ext', 'Config', cfgXml);
     ts.T_raw(k) = r.T_raw;  ts.T_compRaw(k) = r.T_compRaw;  ts.t(k) = r.t;  ts.offset(k) = r.offset;  ts.gain(k) = r.gain;
     ts.outNorm(k) = r.outNorm;  ts.physBar(k) = r.physBar;
     ts.FB_OP(k) = r.FB_OP;  ts.FC1(k) = r.FC1;
@@ -54,7 +60,7 @@ cal.fb.op = zeros(size(cfg.calib.fb.target));
 for i = 1:size(cfg.calib.fb.praw, 1)
     for j = 1:size(cfg.calib.fb.praw, 2)
         if cfg.calib.fb.valid(i, j)
-            r = zssc4169_ecas_model('FB_raw', cfg.calib.fb.praw(i,j), 'T_compRaw', cfg.calib.fb.tcomp(i));
+            r = zssc4169_ecas_model('FB_raw', cfg.calib.fb.praw(i,j), 'T_compRaw', cfg.calib.fb.tcomp(i), 'Config', cfgXml);
             cal.fb.model(i,j) = r.physBar;
             cal.fb.err(i,j) = r.physBar - cfg.calib.fb.target(j);
             cal.fb.op(i,j) = r.FB_OP;
@@ -62,9 +68,12 @@ for i = 1:size(cfg.calib.fb.praw, 1)
     end
 end
 cal.ic.raw = cfg.calib.ic.raw;  cal.ic.target = cfg.calib.ic.target;
+% IcTemp 回代用与 XML Targets 配套的标定系数；实时通道 cfg.channels.IcT 已按真板 Data0 回填，口径不同
+chIcXml = cfg.channels.IcT;
+chIcXml.primary = cfg.calib.ic.xmlPrimary;
 cal.ic.model = zeros(size(cal.ic.raw));
 for k = 1:numel(cal.ic.raw)
-    [~, cal.ic.model(k)] = zssc4169_ecas_temp(cal.ic.raw(k), cfg.channels.IcT);
+    [~, cal.ic.model(k)] = zssc4169_ecas_temp(cal.ic.raw(k), chIcXml);
 end
 cal.ic.err = cal.ic.model - cal.ic.target;
 cal.ex.raw = cfg.calib.ex.raw;  cal.ex.target = cfg.calib.ex.target;
@@ -79,7 +88,7 @@ out.cal = cal;
 chs = {'FB','HB','IcT','ExtT'};
 co = struct();
 for c = 1:numel(chs)
-    ch = cfg.channels.(chs{c});
+    ch = cfgXml.channels.(chs{c});
     s = struct();
     s.name = ch.name;  s.kind = ch.kind;
     s.primary = ch.primary;
