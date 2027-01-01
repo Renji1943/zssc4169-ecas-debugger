@@ -10,7 +10,7 @@ function cfg = zssc4169_ecas_config()
 %   所有系数均由 XML 的 (cVal, weight) 解码而来, 并与 XML 的 MeasData/Targets
 %   标定数据回代验证 (见 zssc4169_ecas_demo.m):
 %     压力 7 点(3 温度) 目标值复现误差 < 0.002 bar
-%     温度 3 点目标值复现误差 < 0.002 degC
+%     温度 3 点目标值复现误差 < 0.02 degC (SENT 温标换算, 见 §4.2.1 Eq.8)
 %
 %   cfg.adc      : 模拟前端 (AFE) 参数: aPGA / rsADC / VSENS 及码表
 %   cfg.channels : FB / HB / IcT / ExtT 四个通道的系数与地址
@@ -23,13 +23,18 @@ function cfg = zssc4169_ecas_config()
 %     * FB 通道: Meas 0x207 = 0x8640 -> 增益码 9HEX -> aPGA=25.0, 量程平移码 0 -> rsADC=0.0625
 %       (注意: 0x4086 是 0x8640 的字节交换结果, 曾因 NVM 突发读多做了 swapbytes 而误判为码 2/2.08)
 %     * 温度补偿变量 t = T_comp/2^15, T_comp = 温度通道调理输出计数 0x28
-%       (= 0x25/0x23 同量纲, out_norm*2^15 ~= degC*327.68), 不是原始 ADC 0x02/0x03
+%       (= 0x25/0x23 同量纲, 是 SENT 归一化百分比/100, 不是 degC/100), 不是原始 ADC 0x02/0x03
 %     * 调理链: p=raw/2^15, t=T_comp/2^15
 %                Offset=O0+O1*t+O2*t^2 ; Gain=G0+G1*t+G2*t^2
 %                Y=(p+Offset)/Gain ; Z=Y/2
 %                out=C0+C1*Z+C2*Z^2+C3*Z^3   (out_norm, ×100 = 物理量 bar)
 %                FB OP = out_norm*2^15 ; SENT FC1 = FB OP >> 2 (上限 4088)
-%     * 温度通道: out=C0+C1*t+C2*t^2, ×100 = degC
+%     * 温度通道: out=C0+C1*t+C2*t^2 = sentCnt/4096 (SENT 归一化百分比/100);
+%       ×100 得到的是百分比, 不是 °C; °C 须按 XML 每通道 SENT 温标反算:
+%         T[°C] = deg1 + (sentCnt-cnt1)*(deg2-deg1)/(cnt2-cnt1), sentCnt = out*4096
+%         IcT: -55..200 °C (斜率 255/4087 ≈ 0.0624 °C/count);
+%         ExtT: -73..438 °C (斜率 511/4087 ≈ 0.1250 °C/count);
+%         sentCnt 1..4088 (XML CalChannel DataSet; 手册 Eq.8 默认示例 -73.025..437.85 °C)
 
 H = @(s) hex2dec(s);
 
@@ -127,8 +132,8 @@ it.cValPrimary = [H('B219') H('3E76') H('0000')];
 it.wPrimary    = [9 12 0];
 it.primary     = decode_coef(it.cValPrimary, it.wPrimary, 'temp');
 it.sentCnt     = [1 4088];
-it.sentDeg     = [-73 438];
-it.physPerUnit = 100;   % out_norm × 100 = degC
+it.sentDeg     = [-55 200];          % XML CalChannel Ic Temp sentDeg1/sentDeg2
+it.physPerUnit = 100;   % out_norm × 100 = SENT 归一化百分比 (非 °C)
 it.unit        = 'degC';
 
 % ---------------- 通道 4: 外部温度 Ext Temp ----------------------------
@@ -141,8 +146,8 @@ et.cValPrimary = [H('5E2B') H('9977') H('8F38')];
 et.wPrimary    = [9 10 8];
 et.primary     = decode_coef(et.cValPrimary, et.wPrimary, 'temp');
 et.sentCnt     = [1 4088];
-et.sentDeg     = [-73 438];
-et.physPerUnit = 100;   % out_norm × 100 = degC
+et.sentDeg     = [-73 438];          % XML CalChannel Ext Temp sentDeg1/sentDeg2 (斜率 8 counts/°C)
+et.physPerUnit = 100;   % out_norm × 100 = SENT 归一化百分比 (非 °C)
 et.unit        = 'degC';
 
 cfg.channels = struct('FB', fb, 'HB', hb, 'IcT', it, 'ExtT', et);
@@ -155,9 +160,10 @@ cal.fb.tcomp  = [6320 3348 12381];   % 0x28 补偿温度计数 (调理后温度 
 cal.fb.target = [2.355957 47.558594 24.963379];
 cal.fb.valid  = [true true true; true true false; true true false];
 cal.ic.raw    = [21846 19172 13205];
-cal.ic.target = [13.719751 31.328044 68.501019];
+cal.ic.target = [-19.999986 25.000038 119.999864]; % °C (XML p1..p3 13.719751/31.328044/68.501019 是归一化百分比，按 IcT 温标 −55…200 折算)
+cal.ic.xmlPrimary = [1.403564453125 -1.605224609375 -0.4414215087890625]; % XML IcT 标定系数（与该组 Targets 配套；实时通道 it.primary 已按真板 Data0 系数）
 cal.ex.raw    = [21846 19172 13205];
-cal.ex.target = [10.373444 19.160357 37.710506];
+cal.ex.target = [-20.012967 24.976028 119.952791]; % °C (XML p1..p3 10.373444/19.160357/37.710506 是归一化百分比，按 ExtT 温标 −73…438 折算)
 cfg.calib = cal;
 
 cfg.notes = struct( ...
