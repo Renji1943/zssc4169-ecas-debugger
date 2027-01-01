@@ -37,6 +37,20 @@ switch lower(mode)
         S.src    = 'XML';
         S.getWord = @(a) flatGet(f, a);
         S.ram    = nan(1,128);
+    case 'flat'
+        % 直接由已读 NVM 缓存(1x1024 flat)构造产品内部数据源, 避免重复串口读取
+        if isempty(varargin) || isempty(varargin{1})
+            S.err = '未提供 NVM flat 缓存'; S.label = '产品内部 (未读取)'; return;
+        end
+        f = varargin{1};
+        S.flat = f(:)';
+        S.ok   = true;
+        S.label = '产品内部: NVM 全页缓存';
+        S.src   = '芯片';
+        S.getWord = @(a) flatGet(S.flat, a);
+        if numel(varargin) > 1 && ~isempty(varargin{2})
+            S.ram = varargin{2};
+        end
     case 'chip'
         if isempty(varargin) || isempty(varargin{1})
             S.err = '未连接芯片'; S.label = '产品内部 (未连接)'; return;
