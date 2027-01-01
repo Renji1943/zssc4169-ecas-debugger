@@ -85,11 +85,12 @@ try
             end
         end
     end
-    fprintf(rep, '  实时测量量 (0x00~0x3F):\n');
+    fprintf(rep, '  实时测量量 (0x00~0x3F, sint16 补码; 0x7A FC1 无符号):\n');
+    s16 = @(x) mod(double(x)+32768,65536) - 32768;
     fprintf(rep, '    0x00=%d  0x01 FB_raw=%d  0x02 PTAT=%d  0x03 T_ext_raw=%d  0x04 FB_AZ=%d  0x0E HB_AZ=%d\n', ...
-        ram(1), ram(2), ram(3), ram(4), ram(5), ram(15));
+        s16(ram(1)), s16(ram(2)), s16(ram(3)), s16(ram(4)), s16(ram(5)), s16(ram(15)));
     fprintf(rep, '    0x11 FB_OP=%d  0x23 T_int=%d  0x25 T_ext=%d  0x28 br1_T_comp=%d  0x7A FC1=%d\n', ...
-        ram(0x12), ram(0x24), ram(0x26), ram(0x29), ram(0x7B));
+        s16(ram(0x12)), s16(ram(0x24)), s16(ram(0x26)), s16(ram(0x29)), ram(0x7B));
     fprintf(rep, '  与 XML 镜像可比 %d 字, 不同 %d 字\n', ramCmp, ramDiff);
     if ramDiff > 0, fprintf(rep, '%s\n', ramFirst); end
 
