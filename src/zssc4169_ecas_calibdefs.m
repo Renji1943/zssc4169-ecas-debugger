@@ -23,9 +23,17 @@ function C = zssc4169_ecas_calibdefs()
 %                 .wAddr/.cAddrs  系数块专用 (权重字地址 / 系数字地址数组)
 %
 %   地址口径: ZSSC4169 - 0500 -14 Config-Descript 配置描述手册 (2018-01-19)
+%     ★ 两类地址空间不同，不可混用 (v3.1):
+%       - rawAddr / azAddr / opAddr : RAM 输出内存 0x00~0x7F (OWI 52 2A, sint16),
+%         对应 GUI "RAM 输出内存" 页签；Table 23 中 0x00~0x3F 无 NVM/Shadow 地址。
+%       - items(k).addr / coefRange : NVM 配置区 0x000~0x3FF (OWI 52 26) 或
+%         Shadow RAM 配置区 0x000~0x28F (OWI 52 22)，对应 GUI "NVM / Shadow 配置页" 页签。
+%         同一 16-bit 数值在 NVM 与 Shadow 中地址相同，但与 RAM 输出内存地址不同。
 %     Table 1  (全桥 BR1 / BR1_OFFSET 配置)
 %     Table 2  (半桥 FS_BRSCM_p / _n / _AZ 配置)
+%     Table 3  (半桥参考电压微调: AfedacSet3 @ 0x249, 49.90% 桥路供电)
 %     Table 4  (温度测量配置: 外部 T_EXT1 / 片内 PTAT)
+%     Table 23 (RAM 输出内存分配: 含 NVM/Shadow 地址映射)
 %     Table 24 (Data0 校准数据页: 含桥共模 BRSCM 补偿系数)
 %     Table 25 (Meas 页测量配置分配)
 %     Table 27 (Cond 页调理配置分配)
@@ -83,10 +91,12 @@ hb.opName    = '0x15 hbr1_interm_lin';
 hb.coefRange = [0x050 0x05F];
 hb.gainAddr = 0x205; hb.gainHi = 9; hb.gainLo = 6; hb.gainName = 'MeasFsBrscmPGain';
 hb.rngAddr  = 0x205; hb.rngHi  = 5; hb.rngLo  = 4; hb.rngName  = 'MeasFsBrscmPRngsh';
-hb.guiNote   = ['瑞萨 GUI 可选: PGA 增益 / ADC 量程平移 / 半桥极性与 MUX-P,MUX-N 输入选择 (正/负极性); ' ...
+hb.guiNote   = ['瑞萨 GUI 可选: PGA 增益 / ADC 量程平移 / 半桥极性与 MUX-P,MUX-N 输入选择 (正/负极性) / ' ...
+                '半桥参考电压微调 AfedacSet3 (0x249, Table 3); ' ...
                 'FS_BRSCM_AZ 的增益与量程为固定项 (须与 FS_BRSCM_p 相同, 手册 Table 2); ' ...
                 'FS_BRSCM_n (0x0F) 用于共模检查 Zbrscm 的差分来源。'];
 hb.items = { ...
+    it('AfedacSet3 (半桥参考电压)', 0x249, 12, 0, 'hbref', '可选', '半桥内部参考微调: bits12:10 RngSel, bits9:5 N, bits4:0 P; Table 3 → 49.90% 桥路供电 (NVM/Shadow 0x249, 非 RAM 地址)'); ...
     it('MeasFsBrscmPGain',      0x205, 9, 6, 'gain',  '可选', '半桥 FS_BRSCM_p PGA 增益 [9:6]'); ...
     it('MeasFsBrscmPRngsh',     0x205, 5, 4, 'rngsh', '可选', '半桥 FS_BRSCM_p 量程平移 [5:4]'); ...
     it('MeasFsBrscmPMuxPSel',   0x206, 10, 7, 'muxHb', '可选', '半桥 FS_BRSCM_p MUX-P 输入选择 (含极性设置)'); ...
