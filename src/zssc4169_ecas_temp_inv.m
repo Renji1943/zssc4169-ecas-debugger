@@ -3,7 +3,9 @@ function [traw, ok] = zssc4169_ecas_temp_inv(degC, ch, normBits)
 %
 %   [traw, ok] = zssc4169_ecas_temp_inv(degC, ch)
 %
-%   out_norm = C0 + C1*t + C2*t^2 = degC/100,  t = traw/2^15
+%   out_norm = C0 + C1*t + C2*t^2 = sentCnt/4096,  t = traw/2^15
+%   sentCnt 按手册 Eq.8 的 SENT 温标由 degC 换算 (不是 degC/100*4096):
+%     sentCnt = cnt1 + (degC - tmin)/(tmax - tmin)*(cnt2 - cnt1)
 %   解二次方程 C2*t^2 + C1*t + (C0 - target) = 0, 取 t 在 [0, 2) 内的根。
 %   若 degC 超出该通道温度范围则 ok=false, traw=NaN。
 
@@ -21,7 +23,9 @@ if isnumeric(ch)
 end
 
 C = ch.primary;
-target = degC ./ ch.physPerUnit;
+sentCnt = ch.sentCnt(1) + (degC - ch.sentDeg(1)) ./ ...
+          (ch.sentDeg(2) - ch.sentDeg(1)) .* (ch.sentCnt(2) - ch.sentCnt(1));
+target = sentCnt ./ 4096;
 
 traw = NaN(size(degC));
 ok   = false(size(degC));
