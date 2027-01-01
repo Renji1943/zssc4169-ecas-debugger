@@ -5,8 +5,8 @@ function [outNorm, degC, outRaw] = zssc4169_ecas_temp(traw, ch, normBits)
 %
 %   traw    : 温度 ADC 原始值 (sint16, 0..32767 有效)
 %   ch      : cfg.channels.IcT 或 cfg.channels.ExtT
-%   outNorm : 归一化输出 (有符号), out_norm = T[degC]/100
-%   degC    : 温度 (°C)
+%   outNorm : 归一化输出 (有符号), out_norm = sentCnt/4096 (SENT 归一化百分比/100)
+%   degC    : 物理温度 (°C), 按手册 Eq.8 的 SENT 温标换算 (不是 outNorm*100)
 %   outRaw  : 写回输出内存 0x23 / 0x25 的 16 位有符号值 = outNorm*2^15
 %
 %   公式 (ZSSC4169 数据手册 温度调理; 系数块地址见配置描述 表24 0x06D~0x075):
@@ -30,8 +30,8 @@ end
 
 t = s16(traw) ./ 2^normBits;
 outNorm = polyv(ch.primary, t);
-degC    = outNorm .* ch.physPerUnit;
 outRaw  = outNorm .* 2^normBits;
+degC    = zssc4169_ecas_sent2deg(outNorm, ch, true);
 end
 
 function v = s16(u)
