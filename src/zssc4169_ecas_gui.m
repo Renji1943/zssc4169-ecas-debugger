@@ -1,5 +1,5 @@
 function fig = zssc4169_ecas_gui()
-%ZSSC4169_ECAS_GUI  ZSSC4169D-14 (ECAS 3.5M) 模型与实板调试 GUI  v3.0
+%ZSSC4169_ECAS_GUI  ZSSC4169D-14 (ECAS 3.5M) 模型与实板调试 GUI  v3.2
 %
 %   功能:
 %     ① 离线仿真: 输入桥路 mV / 温度, 计算完整中间变量链 -> FB OP / SENT FC1 LSB
@@ -18,7 +18,7 @@ function fig = zssc4169_ecas_gui()
 %        "配置文件值 | 产品内部值" 双列对照 (含寄存器地址); 本页可单独清零
 %     ⑧ GUI 设置 (v3.0): 顶部"保存 GUI 设置"把窗口位置/大小、界面字号、当前页签写入本地
 %        gui_settings.json, 启动自动恢复; "版本日志"按钮查看 VERSION_LOG.md
-%     ⑨ 配置文件显式读取 (v3.0): 切换下拉框或清零后只置"待读取", 需点"读取配置文件"才解析
+%     ⑨ 配置文件显式读取 (v3.0): 切换下拉框或清零后清除已载入配置, 需点"读取配置文件"才解析
 %
 %   启动:  fig = zssc4169_ecas_gui();
 
@@ -48,7 +48,9 @@ cfgLabels = { 'ECAS3.5M_20241024 (生产 ELTEK)', ...
 cfgPaths  = { [cfgRoot '001_ECAS_Production_ELTEK\ZSSC4169_0500_14_v1.3_ECAS3.5M_20241024.xml'], ...
               [cfgRoot '003_ELTEK BSC_Samples\ZSSC4169_0500_14_v1.3_ECAS3.5M_20260205(250bar-Zhou)_202600306.xml'], ...
               [cfgRoot '004_PS200\ZSSC4169_0500_14_v1.3_PS200_20261106.xml'] };
+defCfgPath = cfgPaths{2};        % 默认配置文件: 250bar XML
 xmlCfg    = [];                  % 当前导入的配置文件 (zssc4169_ecas_xmlcfg 结果)
+iniCfg    = [];                  % v3.1: 导入 INI 的配置文件视图 (.nvm/.ram/.label), 只填配置文件列
 curCfgKey = '';                  % 当前载入的配置文件路径
 cfgPending = false;              % v3.0: 配置文件"待读取"标记 (切换下拉框 / 清零后置 true,
                                   %       必须点顶部"读取配置文件"才真正解析)
@@ -66,6 +68,8 @@ defTemp = 25.0;
 % 温度补偿源: 'ext'=外部二极管 (0x03 T_ext raw -> ExtT -> 0x25 T_ext, 本板 NVM 0x16F CondTempSource=0x30)
 %             'int'=芯片内部 PTAT (0x02 T_int raw -> IcT -> 0x23 T_int)
 tempSrc = 'ext';
+% v3.2: 输入/计算链页 计算对象: 'fb' = 全桥 BR1 压力 (原链); 'hb' = 半桥 FS_BRSCM 正/负电压 (相对底部 BOT)
+calcMode = 'fb';
 simFB_AZ = 0;   % 从芯片读入时记录的 FB 自动归零 (0x04), 离线模型 p=(FB_raw-FB_AZ)/2^15
 simFB_raw = []; % 从芯片读入的 FB 原始值 (0x01), 精确回代用; 手动编辑 ΔV 时清空
 [defTraw, okDefTraw] = zssc4169_ecas_temp_inv(defTemp, cfg.channels.ExtT);
@@ -87,6 +91,10 @@ curBase       = 512;                            % 默认 Meas 页 (0x200; 用十
 nvmStore    = struct('pages', {cell(1, nPages)},    'ok', false(1, nPages),    'allRead', false, 'time', '', 'mode', '');
 shadowStore = struct('pages', {cell(1, numel(shadowIdx))}, 'ok', false(1, numel(shadowIdx)), 'allRead', false, 'time', '', 'mode', '');
 cache       = struct('ram', [], 'ramMode', '');
+selRamRow   = 1;                        % v3.1: 当前选中的 RAM 表行 (跳转按钮用)
+selNvmRow   = 1;                        % v3.1: 当前选中的 NVM/Shadow 表行
+selCalibCh  = 1;                        % v3.1: 当前选中的校准通道号
+selCalibRow = 1;                        % v3.1: 当前选中的校准配置项行
 
 ss   = get(0,'ScreenSize');
 figW = max(1360, min(1800, ss(3)-60));        % 随屏幕自适应, 保证列宽算得下
@@ -109,7 +117,7 @@ if numel(guiSet.pos) == 4 && all(isfinite(guiSet.pos)) ...
 end
 
 fig = uifigure('Name', sprintf('ZSSC4169D-14  ECAS 3.5M 信号链模型 & 实板调试台  %s', V.versionTag), ...
-    'Position', figPos, 'Color', [0.94 0.955 0.975]);
+    'Position', figPos, 'Color', [1 1 1]);   % v3.1: 白色主题
 fig.CloseRequestFcn = @onClose;
 % 注: uifigure 的 SizeChangedFcn 在 AutoResizeChildren='on' (默认) 时不触发,
 %     故改用定时器侦测窗口尺寸变化, 重新折行与重算列宽 (见 onPollResize)。
@@ -121,13 +129,17 @@ TBL_W   = RIGHT_W - 18;                   % 表格实际可用宽 (扣掉 tabgro
 RAM_FIX = [48 132 66 66 92];              % RAM 表前 5 列固定宽
 NVM_FIX = [48 330 62 62 92];              % NVM 表前 5 列固定宽
 CMP_FIX = [176 150 150];                  % 实板对比表前 3 列固定宽
-RES_FIX = [156 112 92];                   % 中间变量表前 3 列固定宽
+RES_FIX = [366 116 104];                  % 中间变量表前 3 列固定宽 (变量列加宽, 保证单行完整显示)
 CALIB_FIX = [62 74 95 95 104];            % 校准页表 5 列基准宽 (项目/地址/配置值/产品值/中间值)
 calibCols = CALIB_FIX;                   % 校准页表实际列宽 (随窗口宽度更新)
+% v3.2: 数值来源配色 —— 固定校准/配置参数=偏黄, 实时变动/ADC 原始值=绿, 计算结果=偏灰
+COL_CFG  = [1.00 0.96 0.80];
+COL_RAW  = [0.86 0.98 0.89];
+COL_CALC = [0.90 0.90 0.90];
 RAM_DESC_W = max(240, TBL_W - sum(RAM_FIX) - 24);
 NVM_DESC_W = max(200, TBL_W - sum(NVM_FIX) - 24);
 CMP_DESC_W = max(260, TBL_W - sum(CMP_FIX) - 24);
-RES_W      = LEFT_W - 20;                 % 中间变量表可用宽
+RES_W      = max(900, figW - 60);         % 输入/计算链页已占满主区全宽
 RES_DESC_W = RES_W - sum(RES_FIX) - 24;
 
 root = uigridlayout(fig,[2 1]);
@@ -138,16 +150,16 @@ root.RowSpacing  = 8;
 % ====================== 顶部工具栏 (v3.0: 拆成两行) ======================
 % 注意: 必须用 2 行 uigridlayout 作容器。若用 uipanel 直接挂两个 uigridlayout,
 %       uipanel 不会自动分行, 两个 grid 都撑满 panel 且互相重叠, 后建的 tgTop2
-%       会把第一行(连接芯片/断开/读RAM/读NVM页/清零)完全盖住 —— 按钮明明存在却点不到。
+%       会把第一行(连接芯片/断开/清零)完全盖住 —— 按钮明明存在却点不到。
 top = uigridlayout(root,[2 1]);
 top.RowHeight = {52,52};
 top.Padding = [0 0 0 0];
 top.RowSpacing = 0;
 top.BackgroundColor = [1 1 1];
-tgTop1 = uigridlayout(top,[1 10]);
-tgTop2 = uigridlayout(top,[1 9]);
-tgTop1.ColumnWidth = {104,76,88,64,88,82,104,66,'1x',150};
-tgTop2.ColumnWidth = {78,250,112,170,46,78,118,96,'1x'};
+tgTop1 = uigridlayout(top,[1 8]);
+tgTop2 = uigridlayout(top,[1 12]);
+tgTop1.ColumnWidth = {104,76,88,64,104,66,'1x',150};
+tgTop2.ColumnWidth = {66,270,104,120,40,72,110,92,68,'1x',100,110};
 tgTop1.Padding = [12 4 12 4];
 tgTop2.Padding = [12 4 12 4];
 tgTop1.ColumnSpacing = 6;
@@ -155,17 +167,22 @@ tgTop2.ColumnSpacing = 6;
 
 lampLabel = uilabel(tgTop1,'Text','● 未连接','FontName','Microsoft YaHei', ...
     'FontSize',13,'FontWeight','bold','FontColor',[0.55 0.55 0.55]);
-portEdit = uieditfield(tgTop1,'text','Value','COM3','FontName','Consolas', ...
-    'FontSize',12,'HorizontalAlignment','center');
+% v3.2: COM 口由输入框改为下拉框: 启动自动扫描本机可用串口, 默认 COM3, 可随"保存 GUI 设置"本地保存
+portDef0 = 'COM3';
+try
+    if isfield(guiSet,'port') && ischar(guiSet.port) && ~isempty(guiSet.port) && all(guiSet.port >= 32)
+        portDef0 = strtrim(guiSet.port);
+    end
+catch
+end
+portItems0 = sortComPorts(unique([scanComPorts(), {'COM3', portDef0}], 'stable'));
+portEdit = uidropdown(tgTop1,'Items',portItems0,'Value',portDef0,'FontName','Consolas', ...
+    'FontSize',12,'Tooltip','本机可用串口 (启动自动扫描; 连接失败/断开时重新扫描); 默认 COM3, 可随"保存 GUI 设置"保存');
 btnConnect = uibutton(tgTop1,'push','Text','连接芯片','FontName','Microsoft YaHei', ...
     'FontSize',12,'BackgroundColor',[0.12 0.37 0.68],'FontColor',[1 1 1], ...
     'ButtonPushedFcn',@onConnect);
 btnDisconnect = uibutton(tgTop1,'push','Text','断开','FontName','Microsoft YaHei', ...
     'FontSize',12,'Enable','off','ButtonPushedFcn',@onDisconnect);
-btnReadRamTop = uibutton(tgTop1,'push','Text','读 RAM','FontName','Microsoft YaHei', ...
-    'FontSize',12,'ButtonPushedFcn',@onReadRam);
-btnReadNvmTop = uibutton(tgTop1,'push','Text','读 NVM 页','FontName','Microsoft YaHei', ...
-    'FontSize',12,'ButtonPushedFcn',@onReadNvm);
 btnClearAll = uibutton(tgTop1,'push','Text','清零 (清空读数)','FontName','Microsoft YaHei', ...
     'FontSize',12,'BackgroundColor',[0.62 0.30 0.16],'FontColor',[1 1 1], ...
     'ButtonPushedFcn',@onClearAll);
@@ -179,7 +196,7 @@ srcLabel = uilabel(tgTop1,'Text','来源: 离线仿真','FontName','Microsoft Ya
 uilabel(tgTop2,'Text','配置文件:','FontName','Microsoft YaHei','FontSize',12, ...
     'FontColor',[0.25 0.3 0.36],'HorizontalAlignment','right');
 ddCfgFile = uidropdown(tgTop2,'Items',[cfgLabels, {'浏览其他文件...'}], ...
-    'ItemsData',[cfgPaths, {''}],'Value',cfgPaths{1}, ...
+    'ItemsData',[cfgPaths, {''}],'Value',defCfgPath, ...
     'FontName','Microsoft YaHei','FontSize',11,'ValueChangedFcn',@onCfgFileChanged);
 btnReadCfg = uibutton(tgTop2,'push','Text','读取配置文件','FontName','Microsoft YaHei', ...
     'FontSize',11,'FontWeight','bold','BackgroundColor',[0.08 0.5 0.36],'FontColor',[1 1 1], ...
@@ -195,6 +212,25 @@ btnSaveGui = uibutton(tgTop2,'push','Text','保存 GUI 设置','FontName','Micro
     'FontSize',11,'ButtonPushedFcn',@onSaveGuiSettings);
 btnVerLog = uibutton(tgTop2,'push','Text','版本日志','FontName','Microsoft YaHei', ...
     'FontSize',11,'ButtonPushedFcn',@onShowVersionLog);
+uilabel(tgTop2,'Text','INI 文件:','FontName','Microsoft YaHei','FontSize',12, ...
+    'FontColor',[0.25 0.3 0.36],'HorizontalAlignment','right');
+iniPath0 = '';
+try
+    if isfield(guiSet,'iniFile') && ischar(guiSet.iniFile) ...
+            && ~isempty(guiSet.iniFile) && all(guiSet.iniFile >= 32) ...
+            && exist(guiSet.iniFile,'file') == 2
+        iniPath0 = guiSet.iniFile;
+    end
+catch
+end
+edIniFile = uieditfield(tgTop2,'text','Value',iniPath0,'FontName','Consolas', ...
+    'FontSize',11,'Tooltip','输入 .ini 路径；为空时点按钮浏览选择', ...
+    'ValueChangedFcn',@(~,~) onIniPathEdited());
+btnImportIni = uibutton(tgTop2,'push','Text','导入INI文件','FontName','Microsoft YaHei', ...
+    'FontSize',11,'FontWeight','bold','BackgroundColor',[0.08 0.5 0.36],'FontColor',[1 1 1], ...
+    'ButtonPushedFcn',@onImportIni);
+iniStatLbl = uilabel(tgTop2,'Text','未导入','FontName','Microsoft YaHei','FontSize',11, ...
+    'FontColor',[0.45 0.5 0.55],'HorizontalAlignment','left');
 
 % ====================== 主体 (v3.1: 输入面板改为页签, 主区全宽) ======================
 %   原布局为 [左: 输入面板 | 右: tabgroup]。现把输入面板移入 tabgroup 的最后一个页签,
@@ -218,17 +254,44 @@ left = uipanel(ilg,'Title','① 输入  →  ② 中间变量  →  ③ 输出 L
     'FontName','Microsoft YaHei','FontSize',12,'FontWeight','bold', ...
     'BackgroundColor',[1 1 1],'ForegroundColor',[0.12 0.33 0.62]);
 left.Layout.Row = 1; left.Layout.Column = 1;
-lg = uigridlayout(left,[6 1]);
-lg.RowHeight = {22,156,36,40,'1x',86};   % 中间变量表随窗口伸缩, 底部提示固定
+lg = uigridlayout(left,[8 1]);   % v3.2: +参数来源栏 +半桥输入区 (按计算对象切换显隐)
+lg.RowHeight = {34,22,156,0,36,40,'1x',86};   % 中间变量表随窗口伸缩, 底部提示固定
 lg.Padding = [10 6 10 8];
 lg.RowSpacing = 6;
+
+% v3.2: 参数来源栏: 计算对象 (全桥/半桥) + 从配置文件/INI/实物导入 + 自行输入 + 清零本页
+srcbar = uigridlayout(lg,[1 7]);
+srcbar.ColumnWidth = {170,118,104,104,84,88,'1x'};
+srcbar.Padding = [0 0 0 0];
+srcbar.ColumnSpacing = 6;
+ddCalcMode = uidropdown(srcbar,'Items',{'全桥 BR1 压力','半桥 FS_BRSCM 正/负电压'}, ...
+    'ItemsData',{'fb','hb'},'Value',calcMode,'FontName','Microsoft YaHei','FontSize',11, ...
+    'ValueChangedFcn',@onCalcModeChanged);
+btnSrcXml = uibutton(srcbar,'push','Text','从配置文件导入','FontName','Microsoft YaHei', ...
+    'FontSize',11,'Tooltip','按当前计算对象读取 XML 配置文件参数 (全桥 0x207/0x16F; 半桥 0x205/0x249)', ...
+    'ButtonPushedFcn',@onImportFromXml);
+btnSrcIni = uibutton(srcbar,'push','Text','从 INI 导入','FontName','Microsoft YaHei', ...
+    'FontSize',11,'Tooltip','从已导入的 INI (或顶部 INI 路径框) 读取配置参数', ...
+    'ButtonPushedFcn',@onImportFromIni);
+btnSrcHw = uibutton(srcbar,'push','Text','从实物导入','FontName','Microsoft YaHei', ...
+    'FontSize',11,'Tooltip','从已连接芯片读取配置参数与测量 raw (全桥 0x207/0x16F + 0x01/0x04/温度; 半桥 0x205/0x249 + 0x00/0x0F/0x0E)', ...
+    'ButtonPushedFcn',@onImportFromHw);
+btnSrcManual = uibutton(srcbar,'push','Text','自行输入','FontName','Microsoft YaHei', ...
+    'FontSize',11,'Tooltip','切换为手动输入: 直接编辑各数值框', ...
+    'ButtonPushedFcn',@onManualInput);
+btnClearPage = uibutton(srcbar,'push','Text','清零本页','FontName','Microsoft YaHei', ...
+    'FontSize',11,'FontWeight','bold','BackgroundColor',[0.78 0.24 0.14],'FontColor',[1 1 1], ...
+    'Tooltip','只清零本页的输入与计算结果, 不影响 RAM/NVM/校准页与其它页签', ...
+    'ButtonPushedFcn',@onClearPage);
+lblSrc = uilabel(srcbar,'Text','参数来源: —','FontName','Microsoft YaHei','FontSize',11, ...
+    'FontColor',[0.12 0.33 0.62],'HorizontalAlignment','left');
 
 lbl1 = uilabel(lg,'Text','输入(离线仿真): 桥路 ΔV 与温度 (温度补偿源可选 外部 0x03 二极管 / 片内 0x02)', ...
     'FontName','Microsoft YaHei','FontSize',11,'FontColor',[0.3 0.35 0.4],'WordWrap','on');
 
 ig = uigridlayout(lg,[5 4]);
 ig.RowHeight = {28,28,28,28,26};
-ig.ColumnWidth = {130,95,120,95};
+ig.ColumnWidth = {165,100,150,100};
 ig.Padding = [0 0 0 0];
 ig.ColumnSpacing = 6;
 ig.RowSpacing = 4;
@@ -236,12 +299,12 @@ ig.RowSpacing = 4;
 lblVin = uilabel(ig,'Text','桥路 ΔV (mV)','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
 lblVin.Layout.Row = 1; lblVin.Layout.Column = 1;
 edVin = uieditfield(ig,'numeric','Value',defVin,'FontName','Consolas','FontSize',12, ...
-    'Limits',[-2000 2000],'ValueDisplayFormat','%.2f','ValueChangedFcn',@onVinChanged);
+    'Limits',[-2000 2000],'ValueDisplayFormat','%.4f','AllowEmpty','on','ValueChangedFcn',@onVinChanged);
 edVin.Layout.Row = 1; edVin.Layout.Column = 2;
 lblGain = uilabel(ig,'Text','aPGA (增益)','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
 lblGain.Layout.Row = 1; lblGain.Layout.Column = 3;
 edGain = uieditfield(ig,'numeric','Value',cfg.adc.aPGA,'FontName','Consolas','FontSize',12, ...
-    'Limits',[0.1 500],'ValueDisplayFormat','%.2f','ValueChangedFcn',@onAdcChanged);
+    'Limits',[0.1 500],'ValueDisplayFormat','%.2f','AllowEmpty','on','ValueChangedFcn',@onAdcChanged);
 edGain.Layout.Row = 1; edGain.Layout.Column = 4;
 
 lblTempSrc = uilabel(ig,'Text','温度补偿源','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
@@ -254,22 +317,19 @@ ddTempSrc.Layout.Row = 2; ddTempSrc.Layout.Column = [2 3];
 lblTraw = uilabel(ig,'Text','外部温度 0x03 (ADC)','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
 lblTraw.Layout.Row = 3; lblTraw.Layout.Column = 1;
 edTraw = uieditfield(ig,'numeric','Value',defTraw,'FontName','Consolas','FontSize',12, ...
-    'Limits',[0 32767],'RoundFractionalValues','on','ValueDisplayFormat','%.0f','ValueChangedFcn',@onTrawChanged);   % %.0f: 20143 不再显示成 2.014e+04
+    'Limits',[0 32767],'RoundFractionalValues','on','ValueDisplayFormat','%.0f','AllowEmpty','on','ValueChangedFcn',@onTrawChanged);   % %.0f: 20143 不再显示成 2.014e+04
 edTraw.Layout.Row = 3; edTraw.Layout.Column = 2;
 lblRs = uilabel(ig,'Text','rsADC (量程平移)','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
 lblRs.Layout.Row = 3; lblRs.Layout.Column = 3;
 edRs = uieditfield(ig,'numeric','Value',cfg.adc.rsADC,'FontName','Consolas','FontSize',12, ...
-    'Limits',[0 0.5],'ValueDisplayFormat','%.4f','ValueChangedFcn',@onAdcChanged);
+    'Limits',[0 0.5],'ValueDisplayFormat','%.4f','AllowEmpty','on','ValueChangedFcn',@onAdcChanged);
 edRs.Layout.Row = 3; edRs.Layout.Column = 4;
 
 lblTemp = uilabel(ig,'Text','温度 T (°C)','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
 lblTemp.Layout.Row = 4; lblTemp.Layout.Column = 1;
 edTemp = uieditfield(ig,'numeric','Value',defTemp,'FontName','Consolas','FontSize',12, ...
-    'Limits',[-80 250],'ValueDisplayFormat','%.2f','ValueChangedFcn',@onTempChanged);
+    'Limits',[-80 250],'ValueDisplayFormat','%.2f','AllowEmpty','on','ValueChangedFcn',@onTempChanged);
 edTemp.Layout.Row = 4; edTemp.Layout.Column = 2;
-btnTemp2Raw = uibutton(ig,'push','Text','按 °C 反算 T_raw','FontName','Microsoft YaHei', ...
-    'FontSize',11,'ButtonPushedFcn',@onTempToRaw);
-btnTemp2Raw.Layout.Row = 4; btnTemp2Raw.Layout.Column = [3 4];
 
 % 显式显示 FB_raw − FB_AZ 净计数 (从芯片读入后为实读 0x01/0x04; 手动 ΔV 模式 FB_AZ=0)
 lblNet = uilabel(ig,'Text','FB_raw − FB_AZ = 净计数（从芯片读入后显示；手动 ΔV 模式 FB_AZ=0）', ...
@@ -277,29 +337,90 @@ lblNet = uilabel(ig,'Text','FB_raw − FB_AZ = 净计数（从芯片读入后显
     'HorizontalAlignment','left');
 lblNet.Layout.Row = 5; lblNet.Layout.Column = [1 4];
 
-bg = uigridlayout(lg,[1 3]);
-bg.ColumnWidth = {'1x','1x','1x'};
+% v3.2: 半桥输入区 (默认隐藏; 计算对象切到"半桥"时显示, 行高在 lg.RowHeight 中切换)
+hbg = uigridlayout(lg,[4 4]);
+hbg.RowHeight = {28,28,28,28};
+hbg.ColumnWidth = {165,100,150,100};
+hbg.Padding = [0 0 0 0];
+hbg.ColumnSpacing = 6;
+hbg.RowSpacing = 4;
+hbg.Visible = 'off';
+
+lblHbP = uilabel(hbg,'Text','半桥正 raw 0x00','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','FS_BRSCM_p (RAM 0x00), sint16 有符号');
+lblHbP.Layout.Row = 1; lblHbP.Layout.Column = 1;
+edHbP = uieditfield(hbg,'numeric','Value',0,'FontName','Consolas','FontSize',12, ...
+    'Limits',[-32768 32767],'RoundFractionalValues','on','ValueDisplayFormat','%.0f', ...
+    'AllowEmpty','on','ValueChangedFcn',@onHbChanged);
+edHbP.Layout.Row = 1; edHbP.Layout.Column = 2;
+lblHbN = uilabel(hbg,'Text','半桥负 raw 0x0F','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','FS_BRSCM_n (RAM 0x0F), sint16 有符号');
+lblHbN.Layout.Row = 1; lblHbN.Layout.Column = 3;
+edHbN = uieditfield(hbg,'numeric','Value',0,'FontName','Consolas','FontSize',12, ...
+    'Limits',[-32768 32767],'RoundFractionalValues','on','ValueDisplayFormat','%.0f', ...
+    'AllowEmpty','on','ValueChangedFcn',@onHbChanged);
+edHbN.Layout.Row = 1; edHbN.Layout.Column = 4;
+
+lblHbAz = uilabel(hbg,'Text','半桥归零 0x0E','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','FS_BRSCM_AZ (RAM 0x0E), sint16 有符号');
+lblHbAz.Layout.Row = 2; lblHbAz.Layout.Column = 1;
+edHbAz = uieditfield(hbg,'numeric','Value',0,'FontName','Consolas','FontSize',12, ...
+    'Limits',[-32768 32767],'RoundFractionalValues','on','ValueDisplayFormat','%.0f', ...
+    'AllowEmpty','on','ValueChangedFcn',@onHbChanged);
+edHbAz.Layout.Row = 2; edHbAz.Layout.Column = 2;
+lblHbGain = uilabel(hbg,'Text','aPGA (0x205)','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','MeasFsBrscmPGain [9:6] 半桥 PGA 增益');
+lblHbGain.Layout.Row = 2; lblHbGain.Layout.Column = 3;
+edHbGain = uieditfield(hbg,'numeric','Value',cfg.adc.aPGA,'FontName','Consolas','FontSize',12, ...
+    'Limits',[0.1 500],'ValueDisplayFormat','%.2f','AllowEmpty','on','ValueChangedFcn',@onHbChanged);
+edHbGain.Layout.Row = 2; edHbGain.Layout.Column = 4;
+
+lblHbRs = uilabel(hbg,'Text','rsADC (0x205)','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','MeasFsBrscmPRngsh [5:4] 半桥量程平移');
+lblHbRs.Layout.Row = 3; lblHbRs.Layout.Column = 1;
+edHbRs = uieditfield(hbg,'numeric','Value',cfg.adc.rsADC,'FontName','Consolas','FontSize',12, ...
+    'Limits',[0 0.5],'ValueDisplayFormat','%.4f','AllowEmpty','on','ValueChangedFcn',@onHbChanged);
+edHbRs.Layout.Row = 3; edHbRs.Layout.Column = 2;
+lblVsens = uilabel(hbg,'Text','桥路激励 VSENS (V)','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right');
+lblVsens.Layout.Row = 3; lblVsens.Layout.Column = 3;
+edVsens = uieditfield(hbg,'numeric','Value',cfg.adc.vsens_V,'FontName','Consolas','FontSize',12, ...
+    'Limits',[0.5 10],'ValueDisplayFormat','%.2f','AllowEmpty','on','ValueChangedFcn',@onVsensChanged);
+edVsens.Layout.Row = 3; edVsens.Layout.Column = 4;
+
+lblHbVref = uilabel(hbg,'Text','参考 VAFEDACP (V)','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','0x249 AfedacSet3 半桥参考电压 (Table 3)');
+lblHbVref.Layout.Row = 4; lblHbVref.Layout.Column = 1;
+edHbVref = uieditfield(hbg,'numeric','Value',2.4950,'FontName','Consolas','FontSize',12, ...
+    'Limits',[0 10],'ValueDisplayFormat','%.4f','AllowEmpty','on','ValueChangedFcn',@onHbVrefChanged);
+edHbVref.Layout.Row = 4; edHbVref.Layout.Column = 2;
+lblHbPct = uilabel(hbg,'Text','参考占比 %','FontName','Microsoft YaHei','FontSize',11,'HorizontalAlignment','right', ...
+    'Tooltip','0x249 Table 3 半桥参考占桥路供电百分比');
+lblHbPct.Layout.Row = 4; lblHbPct.Layout.Column = 3;
+edHbPct = uieditfield(hbg,'numeric','Value',49.90,'FontName','Consolas','FontSize',12, ...
+    'Limits',[0 100],'ValueDisplayFormat','%.2f','AllowEmpty','on','ValueChangedFcn',@onHbPctChanged);
+edHbPct.Layout.Row = 4; edHbPct.Layout.Column = 4;
+
+bg = uigridlayout(lg,[1 2]);
+bg.ColumnWidth = {190,'1x'};   % v3.2: 按钮改紧凑宽度, 不再横跨整行
 bg.Padding = [0 0 0 0];
 bg.ColumnSpacing = 6;
-btnCalc    = uibutton(bg,'push','Text','计算 / 刷新','FontName','Microsoft YaHei', ...
-    'FontSize',12,'FontWeight','bold','BackgroundColor',[0.12 0.37 0.68],'FontColor',[1 1 1], ...
-    'ButtonPushedFcn',@onCalc);
-btnReadIn  = uibutton(bg,'push','Text','从芯片读 FB_raw/T_raw','FontName','Microsoft YaHei', ...
-    'FontSize',11,'ButtonPushedFcn',@onReadInputs);
-btnReset   = uibutton(bg,'push','Text','恢复默认输入','FontName','Microsoft YaHei', ...
-    'FontSize',11,'ButtonPushedFcn',@onReset);
+btnReadIn  = uibutton(bg,'push','Text','从芯片读全桥 raw','FontName','Microsoft YaHei', ...
+    'FontSize',12,'ButtonPushedFcn',@onReadInputs);
 
-% 结果大标签
-sumGrid = uigridlayout(lg,[1 2]);
-sumGrid.ColumnWidth = {'1x','1x'};
+% 结果大标签: [差分电压 mV] [SENT FC1] [SENT FC2]
+sumGrid = uigridlayout(lg,[1 3]);
+sumGrid.ColumnWidth = {'1x','1x','1x'};
 sumGrid.Padding = [0 0 0 0];
 sumGrid.ColumnSpacing = 6;
-lblOP  = uilabel(sumGrid,'Text','FB OP = —','FontName','Consolas','FontSize',16, ...
+lblOP  = uilabel(sumGrid,'Text','差分电压 ΔV = — mV','FontName','Consolas','FontSize',16, ...
     'FontWeight','bold','FontColor',[0.12 0.33 0.62],'HorizontalAlignment','center', ...
     'BackgroundColor',[0.92 0.95 1.0]);
 lblFC1 = uilabel(sumGrid,'Text','SENT FC1 = — LSB','FontName','Consolas','FontSize',16, ...
     'FontWeight','bold','FontColor',[0.75 0.25 0.1],'HorizontalAlignment','center', ...
     'BackgroundColor',[1.0 0.95 0.90]);
+lblFC2 = uilabel(sumGrid,'Text','SENT FC2 = — LSB','FontName','Consolas','FontSize',16, ...
+    'FontWeight','bold','FontColor',[0.12 0.45 0.28],'HorizontalAlignment','center', ...
+    'BackgroundColor',[0.92 0.98 0.93]);
 
 % 中间变量表
 resultTbl = uitable(lg,'Data',cell(18,4), ...
@@ -307,46 +428,58 @@ resultTbl = uitable(lg,'Data',cell(18,4), ...
     'ColumnWidth',{RES_FIX(1),RES_FIX(2),RES_FIX(3),RES_DESC_W}, ...
     'FontName','Microsoft YaHei','FontSize',11,'RowName',[]);
 
-% 底部提示
-noteLabel = uilabel(lg,'Text',['提示: ΔV=桥路差分电压(VBRP-VBRN, 已扣 0x04 自动归零)。ADC: FB_raw=2^15[(ΔV/VSENS)·aPGA+rsADC]+FB_AZ；' ...
-    '调理: p=(FB_raw-FB_AZ)/2^15, t=T_comp/2^15 (0x28 调理后温度计数, ≈°C/100), Y=(p+O(t))/G(t), out=C0+C1Z+C2Z²+C3Z³, FB_OP=out·2^15, FC1=FB_OP>>2'], ...
+% 底部提示 (v3.2: 按计算对象切换全桥/半桥公式说明)
+fbNoteTxt = ['提示: ΔV=桥路差分电压(VBRP-VBRN, 已扣 0x04 自动归零)。ADC: FB_raw=2^15[(ΔV/VSENS)·aPGA+rsADC]+FB_AZ；' ...
+    '调理: p=(FB_raw-FB_AZ)/2^15, t=T_comp/2^15 (0x28 调理后温度计数, SENT 归一化百分比/100, 非 °C/100), Y=(p+O(t))/G(t), out=C0+C1Z+C2Z²+C3Z³, FB_OP=out·2^15, FC1=FB_OP>>2'];
+hbNoteTxt = ['提示(半桥，电压均相对底部 VBOT=0): Z_hbrs_p=2^15[(VBRP−VAFEDACP)/VSENS·aPGA+rsADC] ⇒ VBRP=VAFEDACP+((p_hb−rsADC)/aPGA)·VSENS；' ...
+    'Z_hbrs_n=2^15[(VAFEDACP−VBRN)/VSENS·aPGA+rsADC] ⇒ VBRN=VAFEDACP−((n_hb−rsADC)/aPGA)·VSENS；' ...
+    'p_hb=(0x00−0x0E)/2^15, n_hb=(0x0F−0x0E)/2^15；VAFEDACP=0x249 AfedacSet3 Table 3 占比×VSENS；ΔV_hb=VBRP−VBRN，共模=(VBRP+VBRN)/2，Zbrscm=(0x00−0x0F)/2'];
+noteLabel = uilabel(lg,'Text',fbNoteTxt, ...
     'FontName','Microsoft YaHei','FontSize',10.5,'FontColor',[0.35 0.4 0.45],'WordWrap','on');
 
 % ===== Tab 1: RAM 输出内存 =====
 tabRam = uitab(tabs,'Title','  RAM 输出内存 (0x00–0x7F)  ');
-rg = uigridlayout(tabRam,[3 1]);
-rg.RowHeight = {36,'1x',74};   % 底部说明留足行高, 配合 WordWrap
+rg = uigridlayout(tabRam,[4 1]);
+rg.RowHeight = {36,'1x',96,74};   % v3.1: 增加选中寄存器展开详情栏; 底部说明留足行高
 rg.Padding = [8 8 8 8];
 rg.RowSpacing = 6;
 rbar = uigridlayout(rg,[1 5]);
-rbar.ColumnWidth = {150,150,'1x',320,40};
+rbar.ColumnWidth = {100,104,'1x',260,116};
 rbar.Padding = [0 0 0 0];
 rbar.ColumnSpacing = 8;
-btnReadRam2 = uibutton(rbar,'push','Text','读取 RAM (芯片 / 仿真)','FontName','Microsoft YaHei', ...
+btnReadProduct = uibutton(rbar,'push','Text','读取产品','FontName','Microsoft YaHei', ...
     'FontSize',12,'FontWeight','bold','BackgroundColor',[0.12 0.37 0.68],'FontColor',[1 1 1], ...
+    'Tooltip','读取产品(芯片) RAM 输出内存 (OWI 52 2A); 未连接时用离线仿真模型生成', ...
     'ButtonPushedFcn',@onReadRam);
-uibutton(rbar,'push','Text','仅刷新解读(不重读)','FontName','Microsoft YaHei','FontSize',11, ...
-    'ButtonPushedFcn',@onRefreshRamView);
+btnReadCfgRam = uibutton(rbar,'push','Text','读取配置文件','FontName','Microsoft YaHei', ...
+    'FontSize',12,'FontWeight','bold','BackgroundColor',[0.08 0.5 0.36],'FontColor',[1 1 1], ...
+    'Tooltip','读取顶部所选配置文件的 RAM 出厂值 (Out0/Out1), 填入"配置文件默认"列', ...
+    'ButtonPushedFcn',@onReadCfgFile);
 ramInfoLbl = uilabel(rbar,'Text','尚未读取 (点击左侧按钮)','FontName','Microsoft YaHei', ...
     'FontSize',11,'FontColor',[0.35 0.4 0.45]);
 keyLbl = uilabel(rbar,'Text','关键: FB_raw / FB_AZ / FB_raw−FB_AZ / FB_OP / FC1','FontName','Microsoft YaHei', ...
     'FontSize',11,'FontColor',[0.2 0.45 0.3],'HorizontalAlignment','right');
+btnJumpRam = uibutton(rbar,'push','Text','跳转到对应地址页','FontName','Microsoft YaHei', ...
+    'FontSize',11,'ButtonPushedFcn',@(~,~) onJumpFromRam());
 ramTbl = uitable(rg,'Data',cell(128,6), ...
     'ColumnName',{'地址','寄存器','值(dec)','值(hex)','配置文件默认','中文解释 / 实时解读'}, ...
     'ColumnWidth',{RAM_FIX(1),RAM_FIX(2),RAM_FIX(3),RAM_FIX(4),RAM_FIX(5),RAM_DESC_W}, ...
-    'FontName','Microsoft YaHei','FontSize',11,'RowName',[]);
-ramFoot = uilabel(rg,'Text','RAM 输出内存 = Output Memory (OWI 52 2A)：0x00–0x0F 原始测量，0x11–0x3A 调理结果，0x40–0x7F 为 SENT/SDM 区(上电由 NVM Out1 装载)。注意：瑞萨 GUI 的 "RAM" 页签是 Shadow 配置 RAM (0x000–0x28F, 52 22)，请到 "NVM / Shadow 配置页" 把区域切到 Shadow RAM 查看。【配置文件默认】列 = 所选 ECAS 产品 XML <MemoryMap><Pages> 的出厂值：0x00–0x3F 取 Out0 页(上电默认输出)，0x40–0x7F 取 Out1 页；"≠" 表示与芯片实测值不同。量产出厂文件(20241024 / PS200)的 Out0 全为 0x0000(未附实测样本)，故 0x00–0x3F 测量区显示"— 测量量"；250bar 的 Out0 即该样品的实测输出，该区会逐行标 "≠"。', ...
+    'FontName','Microsoft YaHei','FontSize',11,'RowName',[], ...
+    'CellSelectionCallback',@(src,ev) onRamCellPick(ev));
+ramDetailTxt = uitextarea(rg,'Editable','off','FontName','Microsoft YaHei','FontSize',10, ...
+    'Value',{'点击表中任意寄存器行，此处展开地址空间、有符号/无符号类型、位域与计算公式；点「跳转到对应地址页」可自动切到 NVM/Shadow 或 RAM 地址。'});
+ramFoot = uilabel(rg,'Text','RAM 输出内存 = Output Memory (OWI 52 2A, 0x00–0x7F)：0x00–0x3F 是有符号 16-bit (sint16 补码) 实时测量/调理结果，Table 23 中无对应 NVM/Shadow 地址；0x45 对应 NVM/Shadow 0x005，0x48–0x76 对应 0x008–0x036 (SENT/SDM)。注意：瑞萨 GUI 的 "RAM" 页签是 Shadow 配置 RAM (0x000–0x28F, 52 22)，请到 "NVM / Shadow 配置页" 切换区域查看。【配置文件默认】列 = 所选 ECAS 产品 XML <MemoryMap><Pages> 的出厂值：0x00–0x3F 取 Out0 页，0x40–0x7F 取 Out1 页；"≠" 表示与芯片实测值不同。', ...
     'FontName','Microsoft YaHei','FontSize',10.5,'FontColor',[0.4 0.45 0.5],'WordWrap','on');
 
 % ===== Tab 2: NVM / Shadow 配置页 =====
 tabNvm = uitab(tabs,'Title','  NVM / Shadow 配置页  ');
-ng = uigridlayout(tabNvm,[4 1]);
-ng.RowHeight = {34,34,'1x',74};   % 底部说明留足行高
+ng = uigridlayout(tabNvm,[5 1]);
+ng.RowHeight = {34,34,'1x',96,74};   % v3.1: 增加选中寄存器展开详情栏
 ng.Padding = [8 8 8 8];
 ng.RowSpacing = 6;
 
-nbar = uigridlayout(ng,[1 7]);
-nbar.ColumnWidth = {42,196,28,'1x',104,150,90};
+nbar = uigridlayout(ng,[1 8]);
+nbar.ColumnWidth = {42,196,28,'1x',120,190,140,110};
 nbar.Padding = [0 0 0 0];
 nbar.ColumnSpacing = 6;
 uilabel(nbar,'Text','区域:','FontName','Microsoft YaHei','FontSize',12,'HorizontalAlignment','right');
@@ -363,6 +496,8 @@ btnReadNvm2 = uibutton(nbar,'push','Text','读取当前页','FontName','Microsof
 btnReadNvmAll = uibutton(nbar,'push','Text','读取全部 NVM (16页)','FontName','Microsoft YaHei', ...
     'FontSize',12,'FontWeight','bold','BackgroundColor',[0.08 0.5 0.36],'FontColor',[1 1 1], ...
     'ButtonPushedFcn',@onReadNvmAll);
+btnJumpNvm = uibutton(nbar,'push','Text','跳转到对应地址页','FontName','Microsoft YaHei', ...
+    'FontSize',11,'ButtonPushedFcn',@(~,~) onJumpFromNvm());
 btnExportNvm = uibutton(nbar,'push','Text','导出 INI','FontName','Microsoft YaHei', ...
     'FontSize',11,'ButtonPushedFcn',@onExportNvm);
 
@@ -380,8 +515,11 @@ nvmKeyLbl = uilabel(nbar2,'Text','关键页: Meas 0x207 增益/量程, Data0 0x0
 nvmTbl = uitable(ng,'Data',cell(64,6), ...
     'ColumnName',{'地址','字段 / 寄存器 (配置描述 Table 23-27)','值(dec)','值(hex)','配置文件默认','中文说明 / 解码'}, ...
     'ColumnWidth',{NVM_FIX(1),NVM_FIX(2),NVM_FIX(3),NVM_FIX(4),NVM_FIX(5),NVM_DESC_W}, ...
-    'FontName','Microsoft YaHei','FontSize',11,'RowName',[]);
-nvmFoot = uilabel(ng,'Text','NVM: OWI 52 26 <addr> <n-1>，大端字序(高字节在前)，与瑞萨 GUI 表一致，不做字节交换。全部读取 = 16 页 0x000–0x3C0；其中 0x280 ManufB 仅前 16 字可读 (0x290–0x2BF 芯片回 NACK, 自动跳过)，0x400 保留页同样 NACK 已跳过。Shadow RAM: OWI 52 22，范围 0x000–0x28F (0x000 为 RAM 专用 Out0；0x280 仅 16 字；0x290+ NACK)。"配置文件默认" 列 = 所选 ECAS 产品 XML <MemoryMap><Pages> 对应页的出厂值，"≠" 表示与芯片实测值不同。', ...
+    'FontName','Microsoft YaHei','FontSize',11,'RowName',[], ...
+    'CellSelectionCallback',@(src,ev) onNvmCellPick(ev));
+nvmDetailTxt = uitextarea(ng,'Editable','off','FontName','Microsoft YaHei','FontSize',10, ...
+    'Value',{'点击表中任意寄存器行，此处展开地址空间、位域与换算（含 0x249 半桥参考电压 → VAFEDACP）；点「跳转到对应地址页」可自动切到 RAM 或 Shadow/NVM 地址。'});
+nvmFoot = uilabel(ng,'Text','【地址口径 v3.1】本页为 NVM 配置区 (OWI 52 26, 0x000–0x3FF) 或 Shadow RAM 配置区 (OWI 52 22, 0x000–0x28F)，与"RAM 输出内存"页 (OWI 52 2A, 0x00–0x7F) 地址空间不同，不可混用；Table 23 给出两者映射 (RAM 0x45↔0x005, 0x48–0x76↔0x008–0x036)。NVM/Shadow 大端字序(高字节在前)，与瑞萨 GUI 表一致。全部读取 = 16 页 0x000–0x3C0；0x280 ManufB 仅前 16 字可读 (0x290–0x2BF NACK 自动跳过)。"配置文件默认" 列 = 所选 ECAS 产品 XML <MemoryMap><Pages> 对应页出厂值，"≠" 表示与芯片实测值不同。', ...
     'FontName','Microsoft YaHei','FontSize',10.5,'FontColor',[0.4 0.45 0.5],'WordWrap','on');
 
 % ===== Tab 3: 实板对比 =====
@@ -391,7 +529,7 @@ hg.RowHeight = {36,'1x',250,50};   % 对比表 + 底部说明
 hg.Padding = [8 8 8 8];
 hg.RowSpacing = 6;
 hbar = uigridlayout(hg,[1 5]);
-hbar.ColumnWidth = {180,170,130,'1x',110};
+hbar.ColumnWidth = {235,225,175,'1x',120};
 hbar.Padding = [0 0 0 0];
 hbar.ColumnSpacing = 6;
 btnLive = uibutton(hbar,'push','Text','读芯片实时链路 (触发测量)','FontName','Microsoft YaHei', ...
@@ -416,13 +554,13 @@ liveFoot = uilabel(hg,'Text','说明: 实板对比会用芯片 Data0 页(0x040)�
 
 % ===== Tab 4: 校准项 (待校准通道) =====   % v3.0 新增
 tabCalib = uitab(tabs,'Title','  校准项 (待校准通道)  ');
-cg = uigridlayout(tabCalib,[2 1]);
-cg.RowHeight = {34,'1x'};
+cg = uigridlayout(tabCalib,[3 1]);
+cg.RowHeight = {34,'1x',88};   % v3.1: 增加选中配置项完整展开解读区
 cg.Padding = [8 8 8 8];
 cg.RowSpacing = 6;
 
-cbar = uigridlayout(cg,[1 6]);
-cbar.ColumnWidth = {112,112,100,'1x',360,150};
+cbar = uigridlayout(cg,[1 7]);
+cbar.ColumnWidth = {112,112,100,'1x',250,116,210};
 cbar.Padding = [0 0 0 0];
 cbar.ColumnSpacing = 6;
 btnCalibXml = uibutton(cbar,'push','Text','读取配置文件','FontName','Microsoft YaHei', ...
@@ -436,6 +574,8 @@ btnCalibClear = uibutton(cbar,'push','Text','清零本页','FontName','Microsoft
     'ButtonPushedFcn',@onCalibClear);
 calibInfoLbl = uilabel(cbar,'Text','尚未读取 —— 分别点"读取配置文件"与"读取产品"填入两列', ...
     'FontName','Microsoft YaHei','FontSize',11,'FontColor',[0.35 0.4 0.45]);
+btnJumpCalib = uibutton(cbar,'push','Text','跳到该寄存器页','FontName','Microsoft YaHei', ...
+    'FontSize',11,'ButtonPushedFcn',@(~,~) onJumpFromCalib());
 calibSrcLbl = uilabel(cbar,'Text','中间值源: —','FontName','Microsoft YaHei','FontSize',11, ...
     'FontColor',[0.2 0.45 0.3],'HorizontalAlignment','right');
 
@@ -463,10 +603,14 @@ for k = 1:nCh
     calibRawLbl{k} = uilabel(inner,'Text','原始量: —','FontName','Consolas','FontSize',10, ...
         'FontColor',[0.25 0.3 0.36],'WordWrap','on');
     calibTbl{k} = uitable(inner,'Data',cell(numel(chk.items),5), ...
-        'ColumnName',{'项目','地址','配置文件值','产品值','中间值'}, ...
+        'ColumnName',{'项目','地址(NVM)','配置文件值','产品值','中间值'}, ...
         'ColumnWidth',{116,56,78,78,84}, ...
         'FontName','Microsoft YaHei','FontSize',10,'RowName',[]);
+    feval(@(kk) set(calibTbl{kk}, 'CellSelectionCallback', @(src,ev) onCalibCellPick(kk, ev)), k);
 end
+
+calibDetailTxt = uitextarea(cg,'Editable','off','FontName','Microsoft YaHei','FontSize',10, ...
+    'Value',{'点击任意配置项行，此处展开寄存器地址空间、位域解码与中间值；"地址(NVM)"列为 NVM/Shadow 配置区地址，原始量/归零/调理输出为 RAM 输出内存地址 (见页头摘要)；点「跳到该寄存器页」自动切换。'});
 
 % 最后一个子页签: 手册依据与使用说明
 ctNote = uitab(subTabs,'Title','  说明 / 手册依据  ');
@@ -514,24 +658,31 @@ tabList = {tabRam, tabNvm, tabHw, tabCalib, tabLog, tabHelp, tabInput};
 updateTempSrcUI();
 refreshResult();
 drawnow;
-% v3.0: 启动时载入配置文件 —— 优先上次保存的 (gui_settings.json 的 cfgFile),
-%   否则用默认的第 1 个 (ECAS3.5M_20241024)。只解析一次, 不重复读。
+% v3.1: 启动默认不读取配置文件、不自动填读数 —— 所有数值列保持空 "—"
+%   下拉框仅显示默认配置路径 (上次保存的 cfgFile 或 250bar XML),
+%   需手动点 "读取配置文件" / "读取 RAM" / "导入INI文件" 才填值。
 try
     cf = guiSet.cfgFile;
-    if ~(ischar(cf) && ~isempty(cf) && any(strcmp(cfgPaths, cf)))
-        cf = cfgPaths{1};
+    if ~(ischar(cf) && ~isempty(cf) && all(cf >= 32) && exist(cf, 'file') == 2)
+        cf = defCfgPath;
     end
-    ddCfgFile.Value = cf;
-    loadCfgFile(cf);
 catch
-    loadCfgFile(cfgPaths{1});
+    cf = defCfgPath;
 end
-onReadRam();
+setCfgDropdown(cf, true);
+curCfgKey = cf;
+cfgPending = true;
+cfgStatLbl.Text = '未载入'; cfgStatLbl.Tooltip = '点"读取配置文件"载入 XML';
+cfgStatLbl.FontColor = [0.85 0.45 0.1];
+ramTbl.Data = blankRamTable();
+clearNvmTable(curBase, pageNameOf('nvm', pageDD.Value), 'nvm');
 refreshLogView();
 calibNoteTxt.Value = calib_note_lines();
 blankCalibTables();
 captureFontBase();             % v3.0: 记录基准字号
 applyFontScale();              % v3.0: 应用界面字号 (含上次保存的设置)
+applyLightTheme(fig);          % v3.1: 强制全界面浅色/白色主题 (不受 MATLAB 深色模式影响)
+applyInputColors();            % v3.2: 输入项按来源配色 (黄=固定校准/配置, 绿=实时ADC, 粉=计算值)
 
 % v3.0: 恢复上次停留的页签 (与"保存 GUI 设置"写入的 lastTab 对应)
 %   必须放在 onReadRam 之后 —— onReadRam 读完会自动切到 RAM 页, 会覆盖这里的设置
@@ -550,17 +701,13 @@ resizeTimer = timer('ExecutionMode','fixedSpacing','Period',0.5,'BusyMode','drop
     'TimerFcn', @(~,~) onPollResize());
 start(resizeTimer);
 try
-    zssc4169_ecas_versionlog('append', 'GUI 启动 (v3.0)');
+    zssc4169_ecas_versionlog('append', sprintf('GUI 启动 (%s)', V.versionTag));
 catch
 end
 
 % =====================================================================
 %                          嵌套回调函数
 % =====================================================================
-
-    function onCalc(~,~)
-        refreshResult();
-    end
 
     function c = baseCfg()
         % 当前模型配置: 界面编辑的 aPGA/rsADC + 系数 (已解码实板 Data0 时优先用实板系数, 否则 XML)
@@ -620,16 +767,21 @@ end
         tempSrc = ddTempSrc.Value;
         updateTempSrcUI();
         % 切换温度通道: 保持温度 °C 不变, 按新通道反算对应 ADC 原始值
-        ch = tempChan(baseCfg());
-        [tr, ok] = zssc4169_ecas_temp_inv(edTemp.Value, ch);
-        if ok, edTraw.Value = tr; end
-        zssc4169_ecas_log('info', 'GUI', '温度补偿源切换为: %s (保持 T=%.2f °C → T_raw=%d, 系数:%s)', ...
-            tempSrcLabel(), edTemp.Value, edTraw.Value, coeffTag());
+        if ~isempty(edTemp.Value)
+            ch = tempChan(baseCfg());
+            [tr, ok] = zssc4169_ecas_temp_inv(edTemp.Value, ch);
+            if ok, edTraw.Value = tr; end
+        end
+        tTxt = '—';  if ~isempty(edTemp.Value), tTxt = sprintf('%.2f', edTemp.Value); end
+        trTxt = '—'; if ~isempty(edTraw.Value), trTxt = sprintf('%d', round(edTraw.Value)); end
+        zssc4169_ecas_log('info', 'GUI', '温度补偿源切换为: %s (保持 T=%s °C → T_raw=%s, 系数:%s)', ...
+            tempSrcLabel(), tTxt, trTxt, coeffTag());
         refreshResult();
         refreshLogView();
     end
 
     function onTrawChanged(~,~)
+        if isempty(edTraw.Value), refreshResult(); return; end
         ch = tempChan(baseCfg());
         [~,degC] = zssc4169_ecas_temp(edTraw.Value, ch);
         edTemp.Value = round(degC*100)/100;
@@ -637,6 +789,7 @@ end
     end
 
     function onTempChanged(~,~)
+        if isempty(edTemp.Value), refreshResult(); return; end
         ch = tempChan(baseCfg());
         [tr,ok] = zssc4169_ecas_temp_inv(edTemp.Value, ch);
         if ok
@@ -647,22 +800,460 @@ end
         refreshResult();
     end
 
-    function onTempToRaw(~,~)
-        onTempChanged();
+    % ================= v3.2: 输入/计算链页 多源导入 / 本页清零 / 半桥计算 =================
+
+    function onCalcModeChanged(~,~)
+    %ONCALCMODECHANGED 切换计算对象: 全桥 BR1 压力 <-> 半桥 FS_BRSCM (正/负电压, 相对 BOT)
+        calcMode = ddCalcMode.Value;
+        if strcmp(calcMode, 'hb')
+            lbl1.Text = '半桥计算 (电压均相对底部 VBOT=0): 输入半桥正/负 raw (0x00/0x0F) 与归零 (0x0E)、aPGA/rsADC (0x205)、参考 VAFEDACP (0x249)';
+            ig.Visible = 'off'; hbg.Visible = 'on';
+            lg.RowHeight{3} = 0; lg.RowHeight{4} = 136;
+            btnReadIn.Text = '从芯片读半桥 raw';
+            noteLabel.Text = hbNoteTxt;
+        else
+            lbl1.Text = '输入(离线仿真): 桥路 ΔV 与温度 (温度补偿源可选 外部 0x03 二极管 / 片内 0x02)';
+            ig.Visible = 'on'; hbg.Visible = 'off';
+            lg.RowHeight{3} = 156; lg.RowHeight{4} = 0;
+            btnReadIn.Text = '从芯片读全桥 raw';
+            noteLabel.Text = fbNoteTxt;
+        end
+        refreshResult();
+        zssc4169_ecas_log('info', 'GUI', '输入/计算链页: 计算对象切换为 %s', calcMode);
+        refreshLogView();
+        drawnow;
     end
 
-    function onReset(~,~)
-        edVin.Value  = defVin;
+    function onHbChanged(~,~)
+        refreshResult();
+    end
+
+    function onVsensChanged(~,~)
+        % VSENS 改变: 按参考占比重算 VAFEDACP = 占比% × VSENS
+        if ~isempty(edVsens.Value) && ~isempty(edHbPct.Value)
+            edHbVref.Value = round(edHbPct.Value/100*edVsens.Value*1e4)/1e4;
+        end
+        refreshResult();
+    end
+
+    function onHbPctChanged(~,~)
+        if ~isempty(edVsens.Value) && ~isempty(edHbPct.Value)
+            edHbVref.Value = round(edHbPct.Value/100*edVsens.Value*1e4)/1e4;
+        end
+        refreshResult();
+    end
+
+    function onHbVrefChanged(~,~)
+        if ~isempty(edVsens.Value) && ~isempty(edHbVref.Value)
+            edHbPct.Value = round(edHbVref.Value/edVsens.Value*100*100)/100;
+        end
+        refreshResult();
+    end
+
+    function w = flatWord(flat, a)
+        w = NaN;
+        if ~isempty(flat) && a >= 0 && a+1 <= numel(flat), w = flat(a+1); end
+    end
+
+    function [gVal, rsVal, ok] = decodeGainWord(w)
+    %DECODEGAINWORD 0x207/0x205 字 -> aPGA/rsADC (bits[9:6]=增益码, bits[5:4]=量程码)
+        gVal = NaN; rsVal = NaN; ok = false;
+        if isempty(w) || isnan(w), return; end
+        w = mod(round(w), 65536);
+        gc = bitand(bitshift(w, -6), 15);
+        rc = bitand(bitshift(w, -4), 3);
+        gVal  = cfg.adc.gainTable(gc + 1);
+        rsVal = cfg.adc.rngTable(rc + 1);
+        ok = ~isnan(gVal) && ~isnan(rsVal);
+    end
+
+    function flat = readHwConfigFlat()
+    %READHWCONFIGFLAT 从芯片读取本页所需配置页 (0x140 温度源 / 0x200 Meas / 0x240 AppCfg) 组成 flat
+        flat = [];
+        if isempty(hw), return; end
+        flat = nan(1,1024);
+        pages = [0x140 0x200 0x240];
+        for kk = 1:numel(pages)
+            try
+                w0 = hw.readNvmPage(pages(kk));
+                w0 = mod(round(w0(:)'), 65536);
+                n0 = min(64, numel(w0));
+                flat(pages(kk)+1 : pages(kk)+n0) = w0(1:n0);
+            catch ME
+                zssc4169_ecas_log('warn', 'GUI', '参数导入: 读取 NVM 页 0x%03X 失败: %s', pages(kk), ME.message);
+            end
+        end
+        if ~any(~isnan(flat)), flat = []; end
+    end
+
+    function ok = applyPageParamsFromFlat(flat, srcDesc)
+    %APPLYPAGEPARAMSFROMFLAT 用配置源 NVM flat 一次填好全桥与半桥两套参数 (切换计算对象无需再导入)
+    %   全桥: 0x207 -> aPGA/rsADC; 0x16F bits[8:0] -> 温度补偿源 (0x2E 片内 / 0x30 外部)
+    %   半桥: 0x205 -> aPGA/rsADC; 0x249 -> 半桥参考 VAFEDACP/占比 (Table 3)
+        ok = false;
+        if isempty(flat) || ~any(~isnan(flat)), return; end
+        txt = {};
+        % ---- 全桥 BR1 ----
+        [gVal, rsVal, okG] = decodeGainWord(flatWord(flat, 0x207));
+        if okG
+            edGain.Value = gVal; edRs.Value = rsVal; ok = true;
+            txt{end+1} = sprintf('0x207→aPGA=%.2f/rsADC=%.4f', gVal, rsVal); %#ok<AGROW>
+        end
+        w16f = flatWord(flat, 0x16F);
+        if ~isnan(w16f)
+            csCode = bitand(round(w16f), 511);   % Table 27 CondTempSource bits[8:0]
+            newSrc = '';
+            if csCode == hex2dec('2E')
+                newSrc = 'int';
+            elseif csCode == hex2dec('30')
+                newSrc = 'ext';
+            end
+            if ~isempty(newSrc)
+                tempSrc = newSrc;
+                ddTempSrc.Value = newSrc;
+                updateTempSrcUI();
+                if ~isempty(edTemp.Value)
+                    chT = tempChan(baseCfg());
+                    [trT, okTr] = zssc4169_ecas_temp_inv(edTemp.Value, chT);
+                    if okTr, edTraw.Value = trT; end
+                end
+                txt{end+1} = sprintf('0x16F→%s', tempSrcLabel()); %#ok<AGROW>
+                ok = true;
+            end
+        end
+        % ---- 半桥 FS_BRSCM ----
+        [gValH, rsValH, okGH] = decodeGainWord(flatWord(flat, 0x205));
+        if okGH
+            edHbGain.Value = gValH; edHbRs.Value = rsValH; ok = true;
+            txt{end+1} = sprintf('0x205→aPGA=%.2f/rsADC=%.4f', gValH, rsValH); %#ok<AGROW>
+        end
+        w249 = flatWord(flat, 0x249);
+        if ~isnan(w249)
+            Rb = zssc4169_ecas_hbref(w249, cfg.adc.vsens_V);
+            edVsens.Value  = Rb.vBridge;
+            edHbPct.Value  = Rb.pct;
+            edHbVref.Value = Rb.vRef;
+            txt{end+1} = sprintf('0x249→VAFEDACP=%.4f V (%.2f%%)', edHbVref.Value, edHbPct.Value); %#ok<AGROW>
+            ok = true;
+        end
+        if ok
+            lblSrc.Text = sprintf('参数来源: %s | 全桥+半桥参数已加载', srcDesc);
+            lblSrc.Tooltip = sprintf('参数来源: %s | %s', srcDesc, strjoin(txt, '; '));
+        end
+    end
+
+    function onImportFromXml(~,~)
+    %ONIMPORTFROMXML 从配置文件 (XML) 导入本页参数 (全桥+半桥一次全部加载); 未载入时按顶部下拉框读取
+        if isempty(xmlCfg) || ~xmlCfg.ok
+            key = ddCfgFile.Value;
+            if ~ischar(key) || isempty(key) || exist(key, 'file') ~= 2
+                uialert(fig, '请先在顶部"配置文件"下拉框选择有效的 XML', '从配置文件导入');
+                return;
+            end
+            loadCfgFile(key);
+            if isempty(xmlCfg) || ~xmlCfg.ok, return; end
+        end
+        ok = applyPageParamsFromFlat(xmlCfg.nvm, ['配置文件 ' xmlCfg.name]);
+        if ~ok
+            uialert(fig, sprintf('配置文件 %s 中未找到所需参数 (全桥 0x207/0x16F; 半桥 0x205/0x249)', xmlCfg.name), '从配置文件导入');
+            return;
+        end
+        zssc4169_ecas_log('info', 'GUI', '输入/计算链页: 从配置文件导入参数 (全桥+半桥, %s)', xmlCfg.name);
+        refreshResult();
+        refreshLogView();
+    end
+
+    function onImportFromIni(~,~)
+    %ONIMPORTFROMINI 从 INI 文件导入本页参数 (全桥+半桥一次全部加载); 未导入时先走顶部"导入INI文件"
+        if isempty(iniCfg)
+            onImportIni();
+            if isempty(iniCfg), return; end
+        end
+        ok = applyPageParamsFromFlat(iniCfg.nvm, ['INI ' iniCfg.label]);
+        if ~ok
+            uialert(fig, sprintf('INI 文件 %s 中未找到所需参数 (全桥 0x207/0x16F; 半桥 0x205/0x249)', iniCfg.label), '从 INI 导入');
+            return;
+        end
+        zssc4169_ecas_log('info', 'GUI', '输入/计算链页: 从 INI 导入参数 (全桥+半桥, %s)', iniCfg.label);
+        refreshResult();
+        refreshLogView();
+    end
+
+    function onImportFromHw(~,~)
+    %ONIMPORTFROMHW 从实物导入: 一次读芯片配置参数 (全桥 0x207/0x16F + 半桥 0x205/0x249) 与 RAM 测量值
+    %   (全桥 0x01/0x04/温度 + 半桥 0x00/0x0F/0x0E), 两个计算对象同时加载, 切换后无需再导入
+        if isempty(hw)
+            uialert(fig, '请先点击顶部"连接芯片"', '从实物导入');
+            return;
+        end
+        zssc4169_ecas_log('info', 'GUI', '用户操作: 输入/计算链页 从实物导入 (%s)', calcMode);
+        try
+            ok = applyPageParamsFromFlat(readHwConfigFlat(), sprintf('实物 %s', hw.portName));
+            if ~ok
+                uialert(fig, '读取芯片 NVM 0x207/0x16F/0x205/0x249 失败', '从实物导入');
+                return;
+            end
+            if ~readHwInputsAll()
+                refreshLogView();
+                return;
+            end
+            lblSrc.Text = sprintf('参数来源: 实物 %s | 全桥+半桥: NVM 0x207/0x16F/0x205/0x249 + RAM 0x01/0x04/0x00/0x0F/0x0E/温度', hw.portName);
+            lblSrc.Tooltip = lblSrc.Text;
+            zssc4169_ecas_log('info', 'GUI', '实物导入: 全桥 (FB_raw=%d, FB_AZ=%d, ΔV=%.4f mV) + 半桥 (0x00=%d, 0x0F=%d, 0x0E=%d) 一并加载', ...
+                simFB_raw, simFB_AZ, edVin.Value, edHbP.Value, edHbN.Value, edHbAz.Value);
+            refreshResult();
+        catch ME
+            zssc4169_ecas_log('error', 'GUI', '从实物导入失败: %s', ME.message);
+            uialert(fig, ME.message, '从实物导入失败');
+        end
+        refreshLogView();
+    end
+
+    function onManualInput(~,~)
+    %ONMANUALINPUT 切换为自行输入配置参数 (直接编辑数值框)
+        lblSrc.Text = '参数来源: 手动输入 (直接编辑各数值框)';
+        lblSrc.Tooltip = lblSrc.Text;
+        zssc4169_ecas_log('info', 'GUI', '输入/计算链页: 切换为自行输入配置参数');
+        refreshLogView();
+    end
+
+    function clearInputsPage()
+    %CLEARINPUTSPAGE 清空输入/计算链页本页全部输入框 (全桥+半桥) 并把参数来源标为已清零
+        edVin.Value  = [];
+        edGain.Value = [];
+        edRs.Value   = [];
+        edTraw.Value = [];
+        edTemp.Value = [];
+        edHbP.Value  = [];
+        edHbN.Value  = [];
+        edHbAz.Value = [];
+        edHbGain.Value = [];
+        edHbRs.Value   = [];
+        edHbVref.Value = [];
+        edHbPct.Value  = [];
+        edVsens.Value  = [];
         simFB_AZ = 0;
         simFB_raw = [];
-        edGain.Value = cfg.adc.aPGA;
-        edRs.Value   = cfg.adc.rsADC;
-        edTemp.Value = defTemp;
-        ch = tempChan(baseCfg());
-        [tr, ok] = zssc4169_ecas_temp_inv(defTemp, ch);
-        if ~ok, tr = defTraw; end
-        edTraw.Value = tr;
-        refreshResult();
+        lblSrc.Text = '参数来源: — (已清零)';
+        lblSrc.Tooltip = '';
+    end
+
+    function onClearPage(~,~)
+    %ONCLEARPAGE 清零本页: 只清本页输入框与计算结果, 不动 RAM/NVM/校准页与全局缓存
+        clearInputsPage();
+        refreshResult(true);   % 只把数值列置 0, 变量名/公式说明等描述保留
+        zssc4169_ecas_log('info', 'GUI', '用户操作: 清零输入/计算链本页数值 (保留变量/说明描述, 不动其它页与缓存)');
+        refreshLogView();
+        drawnow;
+    end
+
+    function tf = fbInputsReady()
+        % 计算只依赖 ΔV / aPGA / rsADC / T_raw; T(°C) 为派生显示, 留空不阻止计算
+        tf = ~isempty(edVin.Value) && ~isempty(edGain.Value) && ~isempty(edRs.Value) && ...
+             ~isempty(edTraw.Value);
+    end
+
+    function tf = hbInputsReady()
+        tf = ~isempty(edHbP.Value) && ~isempty(edHbN.Value) && ~isempty(edHbAz.Value) && ...
+             ~isempty(edHbGain.Value) && ~isempty(edHbRs.Value) && ~isempty(edHbVref.Value) && ...
+             ~isempty(edVsens.Value);
+    end
+
+    function blankResult(zeroVals)
+    %BLANKRESULT 本页结果占位: 变量名与公式说明等描述始终保留
+    %   zeroVals=true (点"清零本页"): 数值列显示 0; 否则 (输入不完整) 显示 "—"
+        if nargin < 1, zeroVals = false; end
+        if zeroVals
+            vTxt = '0';  hTxt = '0x0000';  sTxt = 'flagADC=0, overRange=0';
+        else
+            vTxt = '—';  hTxt = '—';       sTxt = '—';
+        end
+        if strcmp(calcMode, 'hb')
+            names = { ...
+                '① FS_BRSCM_p (0x00 半桥正 raw)', '② FS_BRSCM_n (0x0F 半桥负 raw)', ...
+                '③ FS_BRSCM_AZ (0x0E 半桥归零)', '④ 净计数 p = 0x00 − 0x0E', ...
+                '⑤ 净计数 n = 0x0F − 0x0E', '⑥ p_hb = (0x00−0x0E)/2^15', ...
+                '⑦ n_hb = (0x0F−0x0E)/2^15', '⑧ aPGA / rsADC (0x205)', ...
+                '⑨ VAFEDACP (0x249)', '⑩ 半桥正电压 VBRP − VBOT', ...
+                '⑪ 半桥负电压 VBRN − VBOT', '⑫ 半桥差分 ΔV_hb = VBRP − VBRN', ...
+                '⑬ 共模 (VBRP+VBRN)/2', '⑭ 相对参考摆幅 (VBRP−VAFEDACP / VAFEDACP−VBRN)'};
+            units = {'0x0000','0x0000','0x0000','0x0000','0x0000','—','—','rs=0.0000','0.00%', ...
+                     '0.0000 mV','0.0000 mV','0.000000 V','0.0000 mV','—'};
+            notes = { ...
+                'sint16 有符号；半桥正端差分原始值 (Z_hbrs_p)', ...
+                'sint16 有符号；半桥负端(第2次测量)原始值 (Z_hbrs_n)', ...
+                'sint16 有符号；测量前先扣自动归零，p/n 均减本值', ...
+                'p_hb = ④/2^15', 'n_hb = ⑤/2^15', ...
+                '半桥正端归一化输入', '半桥负端归一化输入', ...
+                'MeasFsBrscmPGain[9:6] / PRngsh[5:4]，P/N/AZ 共用', ...
+                '半桥参考 = 占比 × VSENS (Table 3)', ...
+                'VBRP = VAFEDACP + ((p_hb−rsADC)/aPGA)·VSENS', ...
+                'VBRN = VAFEDACP − ((n_hb−rsADC)/aPGA)·VSENS', ...
+                '= VSENS·(p_hb−n_hb)/aPGA = VSENS·((0x00−0x0F)/2^15)/aPGA', ...
+                '相对 BOT；Zbrscm=(0x00−0x0F)/2', ...
+                '正端高于参考量 / 负端低于参考量 (按 0x205 增益量程反推)'};
+            nRow = 14;
+            hD = cell(nRow,4);
+            for r = 1:nRow
+                hD(r,:) = {names{r}, vTxt, units{r}, notes{r}};
+                if ~zeroVals, hD{r,3} = '—'; end
+            end
+            resultTbl.Data = hD;
+            applyResStyles([8 9], [1 2 3 4 5], [6 7 10 11 12 13 14]);
+            % 汇总标签: "VBRP − VBOT = ..." 等描述文本保留, 仅数值位置置 0 / —
+            if zeroVals
+                lblOP.Text  = 'VBRP − VBOT = 0.0000 V';
+                lblFC1.Text = 'VBRN − VBOT = 0.0000 V';
+                lblFC2.Text = 'ΔV_hb = 0.0000 mV';
+                lblNet.Text = '半桥(相对 BOT): VBRP=0.0000 V, VBRN=0.0000 V, ΔV_hb=0.0000 mV, 共模=0.0000 V';
+            else
+                lblOP.Text  = 'VBRP − VBOT = —';
+                lblFC1.Text = 'VBRN − VBOT = —';
+                lblFC2.Text = 'ΔV_hb = — mV';
+                lblNet.Text = '半桥: VBRP − VBOT = —, VBRN − VBOT = —（输入不完整或已清零）';
+            end
+            return;
+        end
+        names = { ...
+            '① ΔV 桥路差分电压', '② VADC_IN = VIN·aPGA + rs·VSENS', ...
+            '③ FB_raw (FB 原始值, 0x01)', '④ FB_AZ (0x04 自动归零)', ...
+            '⑤ FB_raw − FB_AZ (净计数)', '⑥ p = (FB_raw−FB_AZ)/2^15', ...
+            '⑦ t = T_comp/2^15', '⑧ Offset(t)', '⑨ Gain(t)', ...
+            '⑩ Y = (p + O)/G', '⑪ Z = Y/2', '⑫ out = C0+C1Z+C2Z²+C3Z³', ...
+            '⑬ 物理压力 = out × 100', '⑭ FB OP (0x11)', '⑮ br1_norm (0x2A)', ...
+            '⑯ SENT FC1 (0x7A)', '⑰ 温度输出', '⑱ 状态标志'};
+        units = {'mV','V','0x0000','0x0000','0x0000','—','—','—','—','—','—','—', ...
+                 'bar','0x0000','0x0000','0x0000','°C','—'};
+        notes = { ...
+            'VIN = VBRP − VBRN', ...
+            'aPGA / rsADC 为输入参数, VSENS 为桥路供电', ...
+            '2^15·[(ΔV/VSENS)·aPGA + rsADC]', ...
+            '0x04 MeasRslt4 全桥自动归零偏置', ...
+            '③ − ④；p = ⑤/2^15', ...
+            '归一化桥路信号', ...
+            'T_comp(0x28) 调理后温度计数 → 归一化比例 (非 °C)', ...
+            'O0 + O1·t + O2·t²', 'G0 + G1·t + G2·t²', ...
+            '(p + Offset)/Gain', '线性化多项式自变量', ...
+            'C0 + C1·Z + C2·Z² + C3·Z³', ...
+            '输出标度 0..100 ↔ 0..100% FS', ...
+            'round(out·2^15)，14bit 有效 0..16352', ...
+            'min(FB_OP, 16352) 削顶', ...
+            'FC1 = floor(br1_norm/4) = FB_OP >> 2', ...
+            '按温度补偿系数与温标换算得 °C', ...
+            '1 表示 ADC 超 0..32767 / 输出超 100%FS(16352)'};
+        hD = cell(18,4);
+        for r = 1:18
+            if zeroVals
+                if r == 18
+                    hD(r,:) = {names{r}, sTxt, units{r}, notes{r}};
+                else
+                    hD(r,:) = {names{r}, vTxt, units{r}, notes{r}};
+                end
+            else
+                hD(r,:) = {names{r}, '—', '—', notes{r}};
+            end
+            if ~zeroVals, hD{r,3} = '—'; end
+        end
+        resultTbl.Data = hD;
+        applyResStyles([8 9 12], [1 3 4 5], [2 6 7 10 11 13 14 15 16 17 18]);
+        if zeroVals
+            lblOP.Text  = '差分电压 ΔV = 0.0000 mV';
+            lblFC1.Text = 'SENT FC1 = 0 LSB';
+            lblFC2.Text = 'SENT FC2 = 0 LSB';
+            lblNet.Text = 'FB_raw − FB_AZ = 净计数（0）';
+        else
+            lblOP.Text  = '差分电压 ΔV = — mV';
+            lblFC1.Text = 'SENT FC1 = — LSB';
+            lblFC2.Text = 'SENT FC2 = — LSB';
+            lblNet.Text = 'FB_raw − FB_AZ = 净计数（—）';
+        end
+    end
+
+    function applyInputColors()
+    %APPLYINPUTCOLORS 输入/计算链页编辑框按数据来源着色
+        cfgF = [edGain, edRs, edHbGain, edHbRs, edHbVref, edHbPct, edVsens];
+        rawF = [edVin, edTraw, edHbP, edHbN, edHbAz];
+        calcF = [edTemp];
+        for k = 1:numel(cfgF), try, cfgF(k).BackgroundColor = COL_CFG; catch, end, end
+        for k = 1:numel(rawF), try, rawF(k).BackgroundColor = COL_RAW; catch, end, end
+        for k = 1:numel(calcF), try, calcF(k).BackgroundColor = COL_CALC; catch, end, end
+        try, ddTempSrc.BackgroundColor = COL_CFG; catch, end
+    end
+
+    function applyResStyles(cfgRows, rawRows, calcRows)
+    %APPLYRESSTYLES 数值列按来源配色: 固定校准参数=黄, 实时/ADC=绿, 计算值=粉
+        try, removeStyle(resultTbl); catch, end
+        groups = {cfgRows, COL_CFG; rawRows, COL_RAW; calcRows, COL_CALC};
+        for g = 1:size(groups,1)
+            rr = groups{g,1};
+            if isempty(rr), continue; end
+            idx = [rr(:), repmat(2, numel(rr), 1)];
+            addStyle(resultTbl, uistyle('BackgroundColor', groups{g,2}), 'cell', idx);
+        end
+    end
+
+    function refreshHbResult(zeroVals)
+    %REFRESHHBRESULT 半桥计算: 半桥正/负单独电压 (相对底部 VBOT=0)
+        if nargin < 1, zeroVals = false; end
+        if ~hbInputsReady()
+            blankResult(zeroVals);
+            return;
+        end
+        pRaw  = round(edHbP.Value);
+        nRaw  = round(edHbN.Value);
+        azRaw = round(edHbAz.Value);
+        vsHb  = edVsens.Value;
+        gHb   = edHbGain.Value;
+        rsHb  = edHbRs.Value;
+        vRefHb = edHbVref.Value;
+        if isempty(edHbPct.Value)
+            pctHb = vRefHb / vsHb * 100;
+        else
+            pctHb = edHbPct.Value;
+        end
+        hDiffP = pRaw - azRaw;
+        hDiffN = nRaw - azRaw;
+        pHb = hDiffP / 32768;
+        nHb = hDiffN / 32768;
+        % 半桥电压 (相对底部 BOT, VBOT=0):
+        %   正端: Z_hbrs_p = 2^15[(VBRP−VAFEDACP)/VSENS·aPGA+rsADC] => VBRP = VAFEDACP + ((p_hb−rsADC)/aPGA)·VSENS
+        %   负端: Z_hbrs_n = 2^15[(VAFEDACP−VBRN)/VSENS·aPGA+rsADC] => VBRN = VAFEDACP − ((n_hb−rsADC)/aPGA)·VSENS
+        vbrp = vRefHb + ((pHb - rsHb) / gHb) * vsHb;
+        vbrn = vRefHb - ((nHb - rsHb) / gHb) * vsHb;
+        dvHb = vbrp - vbrn;
+        vcmHb = (vbrp + vbrn) / 2;
+        dvp = vbrp - vRefHb;
+        dvn = vRefHb - vbrn;
+        zcm = (pRaw - nRaw) / 2;
+
+        hD = cell(14,4);
+        hD(1,:)  = {'① FS_BRSCM_p (0x00 半桥正 raw)', sprintf('%d', pRaw), sprintf('0x%04X', mod(pRaw,65536)), 'sint16 有符号；半桥正端差分原始值 (Z_hbrs_p)'};
+        hD(2,:)  = {'② FS_BRSCM_n (0x0F 半桥负 raw)', sprintf('%d', nRaw), sprintf('0x%04X', mod(nRaw,65536)), 'sint16 有符号；半桥负端(第2次测量)原始值 (Z_hbrs_n)'};
+        hD(3,:)  = {'③ FS_BRSCM_AZ (0x0E 半桥归零)', sprintf('%d', azRaw), sprintf('0x%04X', mod(azRaw,65536)), 'sint16 有符号；测量前先扣自动归零，p/n 均减本值'};
+        hD(4,:)  = {'④ 净计数 p = 0x00 − 0x0E', sprintf('%d', hDiffP), sprintf('0x%04X', mod(hDiffP,65536)), 'p_hb = ④/2^15'};
+        hD(5,:)  = {'⑤ 净计数 n = 0x0F − 0x0E', sprintf('%d', hDiffN), sprintf('0x%04X', mod(hDiffN,65536)), 'n_hb = ⑤/2^15'};
+        hD(6,:)  = {'⑥ p_hb = (0x00−0x0E)/2^15', sprintf('%.6f', pHb), '—', '半桥正端归一化输入'};
+        hD(7,:)  = {'⑦ n_hb = (0x0F−0x0E)/2^15', sprintf('%.6f', nHb), '—', '半桥负端归一化输入'};
+        hD(8,:)  = {'⑧ aPGA / rsADC (0x205)', sprintf('%.2f', gHb), sprintf('rs=%.4f', rsHb), 'MeasFsBrscmPGain[9:6] / PRngsh[5:4]，P/N/AZ 共用'};
+        hD(9,:)  = {'⑨ VAFEDACP (0x249)', sprintf('%.4f V', vRefHb), sprintf('%.2f%%', pctHb), sprintf('半桥参考 = 占比 × VSENS (VSENS=%.2f V, Table 3)', vsHb)};
+        hD(10,:) = {'⑩ 半桥正电压 VBRP − VBOT', sprintf('%.4f V', vbrp), sprintf('%.4f mV', vbrp*1000), ...
+            sprintf('VBRP = VAFEDACP + ((p_hb−rsADC)/aPGA)·VSENS = %.4f + (%.6f−%.4f)/%.2f×%.2f', vRefHb, pHb, rsHb, gHb, vsHb)};
+        hD(11,:) = {'⑪ 半桥负电压 VBRN − VBOT', sprintf('%.4f V', vbrn), sprintf('%.4f mV', vbrn*1000), ...
+            sprintf('VBRN = VAFEDACP − ((n_hb−rsADC)/aPGA)·VSENS = %.4f − (%.6f−%.4f)/%.2f×%.2f', vRefHb, nHb, rsHb, gHb, vsHb)};
+        hD(12,:) = {'⑫ 半桥差分 ΔV_hb = VBRP − VBRN', sprintf('%.4f mV', dvHb*1000), sprintf('%.6f V', dvHb), ...
+            '= VSENS·(p_hb−n_hb)/aPGA = VSENS·((0x00−0x0F)/2^15)/aPGA'};
+        hD(13,:) = {'⑬ 共模 (VBRP+VBRN)/2', sprintf('%.4f V', vcmHb), sprintf('%.4f mV', vcmHb*1000), ...
+            sprintf('相对 BOT；Zbrscm=(0x00−0x0F)/2=%.1f', zcm)};
+        hD(14,:) = {'⑭ 相对参考摆幅 (VBRP−VAFEDACP / VAFEDACP−VBRN)', sprintf('%.4f / %.4f mV', dvp*1000, dvn*1000), '—', ...
+            '正端高于参考量 / 负端低于参考量 (按 0x205 增益量程反推)'};
+        resultTbl.Data = hD;
+        applyResStyles([8 9], [1 2 3 4 5], [6 7 10 11 12 13 14]);
+
+        lblOP.Text  = sprintf('VBRP − VBOT = %.4f V', vbrp);
+        lblFC1.Text = sprintf('VBRN − VBOT = %.4f V', vbrn);
+        lblFC2.Text = sprintf('ΔV_hb = %.4f mV', dvHb*1000);
+        lblNet.Text = sprintf('半桥(相对 BOT): VBRP=%.4f V, VBRN=%.4f V, ΔV_hb=%.4f mV, 共模=%.4f V', ...
+            vbrp, vbrn, dvHb*1000, vcmHb);
     end
 
     function D = blankRamTable()
@@ -696,23 +1287,29 @@ end
     end
 
     function onClearAll(~,~)
-    %ONCLEARALL 清零: 清空所有读数缓存与表格数值 (不清连接, 不改配置文件)
+    %ONCLEARALL 清零: 清空所有读数缓存与表格数值 (不清连接, 同时清除已载入配置文件信息)
     %
     %   清除范围:
     %     * RAM 输出内存缓存 (cache.ram) -> RAM 表恢复为占位
     %     * NVM / Shadow 全部页缓存      -> NVM 表恢复为"尚未读取"
     %     * 实板对比表 18 行             -> 恢复为占位
     %     * 从芯片读入的 FB 归零值 (simFB_AZ / simFB_raw)
-    %   不动: 串口连接状态、当前配置文件、左侧手动输入参数
+    %     * 已载入的配置文件信息 (xmlCfg / "配置文件默认"列 / 载入状态; 保留默认配置路径)
+    %   不动: 串口连接状态、下拉框当前选择、左侧手动输入参数
         cache.ram = [];
         cache.ramMode = '';
+        % 配置文件信息一并清除 (须在建占位表前清, 使"配置文件默认"列一并变 "—")
+        % 注意: curCfgKey 保留为当前选中的配置文件路径, 供"保存 GUI 设置"记住默认配置
+        xmlCfg = [];
+        iniCfg = [];
+        cfgPending = true;
+        cfgStatLbl.Text = '未载入'; cfgStatLbl.Tooltip = '点"读取配置文件"载入 XML';
+        cfgStatLbl.FontColor = [0.85 0.45 0.1];
         nvmStore    = struct('pages', {cell(1, nPages)},    'ok', false(1, nPages),    'allRead', false, 'time', '', 'mode', '');
         shadowStore = struct('pages', {cell(1, numel(shadowIdx))}, 'ok', false(1, numel(shadowIdx)), 'allRead', false, 'time', '', 'mode', '');
         simFB_AZ = 0;
         simFB_raw = [];
-
-        % RAM 表: 恢复为"尚未读取"占位
-        ramInfoLbl.Text = '已清零 — 点击"读 RAM"重新读取芯片输出内存';
+        ramInfoLbl.Text = '已清零 — 点击"读取产品"重新读取芯片输出内存';
         ramTbl.Data = blankRamTable();
 
         % NVM 表: 恢复为"尚未读取"占位
@@ -727,10 +1324,10 @@ end
         % 实板对比表: 恢复为占位
         clearCmpTable();
 
-        % v3.0: 配置文件置"待读取" —— 需点顶部"读取配置文件"重新解析
-        cfgPending = true;
-        cfgStatLbl.Text = '待读取 (点"读取配置文件")';
-        cfgStatLbl.FontColor = [0.85 0.45 0.1];
+        % 输入 / 计算链 页: 与"清零本页"一致 —— 清空本页输入框, 结果表只把数值列置 0,
+        %   变量名与公式/说明列保留 (不再整列清成 "—")
+        clearInputsPage();
+        refreshResult(true);
 
         % v3.0: 校准页一并清空
         calibXml = []; calibChip = [];
@@ -738,7 +1335,9 @@ end
         calibInfoLbl.Text = '已清零 —— 点"读取配置文件"与"读取产品"分别填入两列';
         calibSrcLbl.Text = '中间值源: —';
 
-        zssc4169_ecas_log('info', 'GUI', '用户操作: 清零 (清空 RAM/NVM/对比表/校准页读数与缓存, 配置文件置待读取)');
+        iniStatLbl.Text = '未导入';
+        iniStatLbl.FontColor = [0.45 0.5 0.55];
+        zssc4169_ecas_log('info', 'GUI', '用户操作: 清零 (清空 RAM/NVM/对比表/校准页/输入计算链读数与缓存, 并清除已载入配置文件信息)');
         refreshLogView();
         drawnow;
     end
@@ -746,11 +1345,33 @@ end
     % ================= v3.0: 配置文件显式读取 =================
     function onReadCfgFile(~,~)
     %ONREADCFGFILE 顶部"读取配置文件"按钮: 真正解析当前选中的 ECAS XML 并刷新各表
-        if isempty(curCfgKey)
-            uialert(fig,'请先在顶部下拉框选择配置文件','读取配置文件');
+        key = ddCfgFile.Value;
+        if ~ischar(key) || isempty(key) || exist(key, 'file') ~= 2
+            uialert(fig,'请先在顶部下拉框选择有效的配置文件','读取配置文件');
             return;
         end
-        loadCfgFile(curCfgKey);
+        loadCfgFile(key);
+    end
+
+    function setCfgDropdown(key, setVal)
+    %SETCFGDROPDOWN 下拉框只保留内置 3 项 + 最多 1 条自定义项 (最后一次读取的位置)
+        cfgLabels = cfgLabels(1:3);
+        cfgPaths  = cfgPaths(1:3);
+        if ischar(key) && ~isempty(key) && all(key >= 32) && exist(key, 'file') == 2 ...
+                && ~any(strcmp(cfgPaths, key))
+            [~, fn] = fileparts(key);
+            cfgLabels{end+1} = ['自定义: ' fn];
+            cfgPaths{end+1}  = key;
+        end
+        oldFcn = ddCfgFile.ValueChangedFcn;
+        ddCfgFile.ValueChangedFcn = [];
+        ddCfgFile.Items     = [cfgLabels, {'浏览其他文件...'}];
+        ddCfgFile.ItemsData = [cfgPaths, {''}];
+        if setVal
+            if isempty(key), ddCfgFile.Value = cfgPaths{1};
+            else,            ddCfgFile.Value = key; end
+        end
+        ddCfgFile.ValueChangedFcn = oldFcn;
     end
 
     % ================= v3.0: 界面字号 / GUI 设置保存 =================
@@ -778,6 +1399,13 @@ end
         S.pos(2) = min(max(0, S.pos(2)), max(0, ssNow(4) - S.pos(4)));
         S.fontScale = fontScale;
         S.cfgFile   = curCfgKey;
+        S.port      = portEdit.Value;
+        iniKey = strtrim(edIniFile.Value);
+        if ischar(iniKey) && exist(iniKey, 'file') == 2
+            S.iniFile = iniKey;
+        else
+            S.iniFile = '';
+        end
         S.stamp     = datestr(now, 'yyyy-mm-dd HH:MM:SS');
         try
             idx = find(cellfun(@(t) isequal(t, tabs.SelectedTab), tabList), 1);
@@ -843,11 +1471,12 @@ end
     function onCalibReadXml(~,~)
     %ONCALIBREADXML 校准页: 读配置文件 (XML) 作为"配置文件值"列的数据源
         if cfgPending || isempty(xmlCfg)
-            if isempty(curCfgKey)
+            key = ddCfgFile.Value;
+            if isempty(key)
                 uialert(fig,'请先在顶部下拉框选择配置文件并点"读取配置文件"','校准页');
                 return;
             end
-            loadCfgFile(curCfgKey);
+            loadCfgFile(key);
             if isempty(xmlCfg), return; end
         end
         calibXml = zssc4169_ecas_calibsrc('xml', xmlCfg);
@@ -1107,11 +1736,11 @@ end
             RAM_DESC_W = max(180, tw - sum(ramFix) - 24);
             NVM_DESC_W = max(180, tw - sum(nvmFix) - 24);
             CMP_DESC_W = max(180, tw - sum(cmpFix) - 24);
-            RES_DESC_W = max(160, rw - 60 - sum(resFix) - 24);
+            RES_DESC_W = max(240, tw - sum(resFix) - 84);
             ramTbl.ColumnWidth    = [num2cell(ramFix(1:5)),  {'auto'}];
             nvmTbl.ColumnWidth    = [num2cell(nvmFix(1:5)),  {'auto'}];
             cmpTbl.ColumnWidth    = [num2cell(cmpFix(1:3)),  {'auto'}];
-            resultTbl.ColumnWidth = [num2cell(resFix(1:3)),  {'auto'}];
+            resultTbl.ColumnWidth = [num2cell(resFix(1:3)),  {RES_DESC_W}];
             % 校准页: 2 列大框, 表格列宽随右侧区域宽度按比例放大
             %   (窗口拉宽 -> 表格变宽 -> 长数值不再折行, 这是"提高可读性"的直接手段)
             %   注意: 列宽总和必须等于表格可用宽, 不能再乘字号缩放, 否则超出容器把末列挤出可视区;
@@ -1166,7 +1795,45 @@ end
         end
     end
 
+    function ports = scanComPorts()
+    %SCANCOMPORTS 扫描本机当前可用串口 (serialportlist), 失败返回空
+        ports = {};
+        try
+            p = serialportlist("available");
+            ports = cellstr(p(:));
+        catch
+            ports = {};
+        end
+        ports = ports(:)';
+        ports = ports(~cellfun(@isempty, ports));
+    end
+
+    function c = sortComPorts(c)
+    %SORTCOMPORTS 按 COM 编号升序排列端口名
+        if isempty(c), c = {}; return; end
+        num = nan(1, numel(c));
+        for k = 1:numel(c)
+            tk = regexp(c{k}, '(\d+)\s*$', 'tokens', 'once');
+            if ~isempty(tk), num(k) = str2double(tk{1}); end
+        end
+        [~, ix] = sortrows([num(:), (1:numel(c))']);
+        c = c(ix);
+    end
+
+    function refreshPortItems()
+    %REFRESHPORTITEMS 重新扫描本机串口并刷新 COM 下拉框, 保持当前选择
+        cur = portEdit.Value;
+        items = sortComPorts(unique([scanComPorts(), {cur, 'COM3'}], 'stable'));
+        if ~isequal(items, portEdit.Items)
+            portEdit.Items = items;
+        end
+        if any(strcmp(items, cur))
+            portEdit.Value = cur;
+        end
+    end
+
     function onConnect(~,~)
+        refreshPortItems();   % 重新扫描可用串口, 后插上的设备也能在下拉框里选到
         lampLabel.Text = '● 连接中...';
         lampLabel.FontColor = [0.85 0.55 0.1];
         infoLabel.Text = sprintf('正在打开 %s 并进入命令模式...', portEdit.Value);
@@ -1181,26 +1848,20 @@ end
             hw = hwNew;
             hwCfg = []; hwCfgInfo = [];
             srcTag = sprintf('芯片 %s', hw.portName);
-            % 连接成功后: 丢弃离线镜像缓存并清空表格, 强制用户重新读芯片
-            % (否则表格会继续显示未连接时读入的 XML 镜像, 容易被误当成芯片实测值)
-            hadData = ~isempty(cache.ram) || any(nvmStore.ok) || any(shadowStore.ok) ...
-                       || ~strcmp(ramTbl.Data{1,3}, '—');
-            cache.ram = []; cache.ramMode = '';
-            nvmStore    = struct('pages', {cell(1, nPages)},    'ok', false(1, nPages),    'allRead', false, 'time', '', 'mode', '');
-            shadowStore = struct('pages', {cell(1, numel(shadowIdx))}, 'ok', false(1, numel(shadowIdx)), 'allRead', false, 'time', '', 'mode', '');
-            ramTbl.Data = blankRamTable();
-            ramInfoLbl.Text = '已连接 — 请点击"读 RAM"重新读取芯片输出内存';
-            region = ddRegion.Value; idx = pageDD.Value;
-            clearNvmTable(pageBaseOf(region, idx), pageNameOf(region, idx), region);
-            nvmInfoLbl.Text = sprintf('已连接 — 页 0x%03X (%s) 尚未读取芯片', pageBaseOf(region, idx), pageNameOf(region, idx));
-            % v3.0: 校准页的产品值缓存作废 (仍是上一次的芯片真值, 易误读)
-            calibChip = [];
-            blankCalibTables();
-            calibInfoLbl.Text = '已连接 — 点"读取产品"读取芯片内部值';
-            calibSrcLbl.Text = '中间值源: —';
-            if hadData
-                zssc4169_ecas_log('info', 'GUI', '已连接: 丢弃离线镜像缓存, RAM/NVM 表已清空待重读');
+            % v3.1: 连接芯片端口时不再自动清零 —— 保留当前 RAM/NVM/校准页读数,
+            %   方便用户先看数据; 需要清空时请手动点顶部"清零 (清空读数)"。
+            %   仅把已有读数的来源标注保留, 并在信息栏提示当前是否已刷新为芯片值。
+            if ~isempty(cache.ram)
+                ramInfoLbl.Text = [strtrim(ramInfoLbl.Text) ' ｜ 已连接(旧读数保留, 点"读取产品"刷新为芯片值)'];
+            else
+                ramInfoLbl.Text = '已连接 — 请点击"读取产品"读取芯片输出内存';
             end
+            if ~isempty(calibChip)
+                calibInfoLbl.Text = '已连接 — 产品值仍为原读数, 点"读取产品"刷新';
+            else
+                calibInfoLbl.Text = '已连接 — 点"读取产品"读取芯片内部值';
+            end
+            zssc4169_ecas_log('info', 'GUI', '已连接: 保留已有读数(不再自动清零), 需刷新请点"读取产品"/"读取全部"');
             % 读取 NVM ID 与 IC 状态 (同时写入日志)
             pid = hw.productCode();
             nid = hw.nvmId();
@@ -1229,6 +1890,7 @@ end
             lampLabel.FontColor = [0.55 0.55 0.55];
             infoLabel.Text = ['连接失败: ' strrep(msg, char(10), ' ')];
         end
+        refreshPortItems();   % 重新扫描本机可用串口
         drawnow;
         refreshLogView();
     end
@@ -1238,45 +1900,31 @@ end
             hw.disconnect();
         end
         hw = [];
-        hwCfg = []; hwCfgInfo = []; hwDesc = '';
-        simFB_AZ = 0; simFB_raw = [];
-        srcTag = '离线仿真';
-        % 断开后: 丢弃芯片真值缓存并清空表格, 避免把旧芯片数据当成离线仿真值看
-        hadData = ~isempty(cache.ram) || any(nvmStore.ok) || any(shadowStore.ok) ...
-                   || ~strcmp(ramTbl.Data{1,3}, '—');
-        cache.ram = []; cache.ramMode = '';
-        nvmStore    = struct('pages', {cell(1, nPages)},    'ok', false(1, nPages),    'allRead', false, 'time', '', 'mode', '');
-        shadowStore = struct('pages', {cell(1, numel(shadowIdx))}, 'ok', false(1, numel(shadowIdx)), 'allRead', false, 'time', '', 'mode', '');
-        ramTbl.Data = blankRamTable();
-        ramInfoLbl.Text = '已断开 — 点击"读 RAM"读取离线仿真 (未读芯片)';
-        region = ddRegion.Value; idx = pageDD.Value;
-        clearNvmTable(pageBaseOf(region, idx), pageNameOf(region, idx), region);
-        nvmInfoLbl.Text = sprintf('已断开 — 页 0x%03X (%s) 尚未读取', pageBaseOf(region, idx), pageNameOf(region, idx));
-        % v3.0: 校准页的产品值缓存作废
-        calibChip = [];
-        blankCalibTables();
-        calibInfoLbl.Text = '已断开 — 点"读取产品"重新读取芯片内部值';
-        calibSrcLbl.Text = '中间值源: —';
-        if hadData
-            zssc4169_ecas_log('info', 'GUI', '已断开: 丢弃芯片真值缓存, RAM/NVM 表已清空');
-        end
+        % v3.1: 断开按钮只关闭串口, 不清零任何读数 —— RAM/NVM/Shadow/实板对比/
+        %   校准页的产品值与缓存原样保留, 来源标注也不变; 需要清空时由用户
+        %   手动点顶部"清零 (清空读数)"或校准页"清零本页"。
         lampLabel.Text = '● 未连接';
         lampLabel.FontColor = [0.55 0.55 0.55];
         btnDisconnect.Enable = 'off';
         btnConnect.Enable = 'on';
         portEdit.Enable = 'on';
-        infoLabel.Text = '已断开，RAM/NVM 按钮将使用离线仿真数据';
-        srcLabel.Text = '来源: 离线仿真';
-        zssc4169_ecas_log('info', 'GUI', '用户操作: 断开芯片连接');
+        infoLabel.Text = '已断开 — 仅关闭串口, 已有读数保留 (需清零请点"清零 (清空读数)")';
+        refreshPortItems();   % 重新扫描本机可用串口
+        zssc4169_ecas_log('info', 'GUI', '用户操作: 断开芯片连接 (仅关闭端口, 保留已有读数)');
         refreshLogView();
     end
 
-    function onReadInputs(~,~)
-        if isempty(hw)
-            uialert(fig,'请先点击"连接芯片"','未连接');
-            return;
-        end
-        zssc4169_ecas_log('info', 'GUI', '用户操作: 从芯片读 FB_raw / 温度 raw 填入离线仿真输入 (补偿源: %s)', tempSrcLabel());
+    function fillHbFromRam(r)
+    %FILLHBFROMRAM 从 RAM 快照 r (mod 65536) 取半桥 raw 0x00/0x0F/0x0E 填入半桥输入框
+        edHbP.Value  = signed16(r(0x00+1));
+        edHbN.Value  = signed16(r(0x0F+1));
+        edHbAz.Value = signed16(r(0x0E+1));
+    end
+
+    function ok = readHwInputsAll()
+    %READHWINPUTSALL 读一次芯片 RAM 快照, 同时填全桥 (0x01/0x04/ΔV/温度) 与半桥 (0x00/0x0F/0x0E) 两套输入
+    %   供"从芯片读全桥 raw"与"从实物导入"共用; 失败已弹窗/记日志, 返回 false
+        ok = false;
         % 尚未解码实板 Data0 系数时先读 0x040 解码, 使离线换算与实板对比口径一致 (含实板 IcT/ExtT 系数)
         if isempty(hwCfg)
             try
@@ -1293,7 +1941,6 @@ end
         catch ME
             zssc4169_ecas_log('error', 'GUI', '读芯片输入失败: %s', ME.message);
             uialert(fig,ME.message,'读取失败');
-            refreshLogView();
             return;
         end
         r = mod(ramv, 65536);
@@ -1302,23 +1949,57 @@ end
         cNow  = baseCfg();
         chSel = tempChan(cNow);
         if strcmp(tempSrc, 'ext')
-            traw = r(0x03+1);        % 外部二极管温度 ADC (本板补偿源)
+            traw = signed16(r(0x03+1));   % 外部二极管温度 ADC (sint16, 本板补偿源)
         else
-            traw = r(0x02+1);        % 片内 PTAT 温度 ADC
+            traw = signed16(r(0x02+1));   % 片内 PTAT 温度 ADC (sint16)
         end
         simFB_AZ = fbaz;             % 模型 p=(FB_raw-FB_AZ)/2^15, 与芯片调理口径一致
-        simFB_raw = fbraw;           % 保留芯片原始 0x01, 避免 ΔV 两位小数舍入引入 ~1.6 LSB 误差
+        simFB_raw = fbraw;           % 保留芯片原始 0x01, 避免 ΔV 舍入引入 LSB 误差
+        % 同一次快照中的半桥 raw (0x00/0x0F/0x0E) 一并填入, 用于半桥计算与 SENT FC2
+        fillHbFromRam(r);
         [vin_mV,~] = zssc4169_ecas_adc2mv(fbraw - fbaz, cNow.adc);   % 真实桥路 ΔV: 扣除 0x04 自动归零
-        edVin.Value = round(vin_mV*100)/100;
+        edVin.Value = round(vin_mV*10000)/10000;
         edTraw.Value = traw;
         [~,degC] = zssc4169_ecas_temp(traw, chSel);
         edTemp.Value = round(degC*100)/100;
         [~,degI] = zssc4169_ecas_temp(r(0x02+1), cNow.channels.IcT);
         [~,degE] = zssc4169_ecas_temp(r(0x03+1), cNow.channels.ExtT);
-        infoLabel.Text = sprintf('已读入[%s]: FB_raw=%d, FB_AZ(0x04)=%d, FB_raw−FB_AZ=%d, ΔV=%.2fmV, T_raw=%d→%.2f°C (片内%.2f/外部%.2f, %s)', ...
+        infoLabel.Text = sprintf('已读入[%s]: FB_raw=%d, FB_AZ(0x04)=%d, FB_raw−FB_AZ=%d, ΔV=%.4fmV, T_raw=%d→%.2f°C (片内%.2f/外部%.2f, %s)', ...
             tempSrcShort(), fbraw, fbaz, fbraw-fbaz, vin_mV, traw, degC, degI, degE, coeffTag());
-        zssc4169_ecas_log('info', 'GUI', '离线输入已更新[%s]: FB_raw=%d FB_AZ=%d FB_raw-FB_AZ=%d p=(FB-AZ)/2^15=%.6f ΔV=%.2f mV (已扣0x04), T_raw=%d→%.2f °C (片内=%.2f °C, 外部=%.2f °C; 系数:%s)', ...
+        zssc4169_ecas_log('info', 'GUI', '离线输入已更新[%s]: FB_raw=%d FB_AZ=%d FB_raw-FB_AZ=%d p=(FB-AZ)/2^15=%.6f ΔV=%.4f mV (已扣0x04), T_raw=%d→%.2f °C (片内=%.2f °C, 外部=%.2f °C; 系数:%s)', ...
             tempSrcShort(), fbraw, fbaz, fbraw-fbaz, (fbraw-fbaz)/32768, vin_mV, traw, degC, degI, degE, coeffTag());
+        ok = true;
+    end
+
+    function onReadInputs(~,~)
+        if isempty(hw)
+            uialert(fig,'请先点击"连接芯片"','未连接');
+            return;
+        end
+        if strcmp(calcMode, 'hb')
+            % v3.2: 半桥模式: 只读 RAM 0x00/0x0F/0x0E 填入半桥 raw (不动全桥字段)
+            try
+                ramvH = mod(round(hw.readSnapshot()), 65536);
+            catch ME
+                zssc4169_ecas_log('error', 'GUI', '读芯片半桥 raw 失败: %s', ME.message);
+                uialert(fig, ME.message, '读取失败');
+                refreshLogView();
+                return;
+            end
+            fillHbFromRam(mod(ramvH, 65536));
+            lblSrc.Text = sprintf('参数来源: 实物 %s | RAM 0x00/0x0F/0x0E', hw.portName);
+            lblSrc.Tooltip = lblSrc.Text;
+            zssc4169_ecas_log('info', 'GUI', '读芯片半桥 raw: 0x00=%d, 0x0F=%d, 0x0E=%d', ...
+                edHbP.Value, edHbN.Value, edHbAz.Value);
+            refreshResult();
+            refreshLogView();
+            return;
+        end
+        zssc4169_ecas_log('info', 'GUI', '用户操作: 从芯片读全桥 raw / 温度 raw 填入离线仿真输入 (补偿源: %s)', tempSrcLabel());
+        if ~readHwInputsAll()
+            refreshLogView();
+            return;
+        end
         refreshResult();
         refreshLogView();
     end
@@ -1349,30 +2030,135 @@ end
         fillRamTable(double(ramv));
         if isempty(hw)
             % 离线模式: 第3列由模型算出, 不是芯片实读, 也不等于 XML 默认值
-            ramInfoLbl.Text = sprintf('来源: 离线仿真 (模型计算, 未读芯片) | %s', datestr(now,'HH:MM:SS'));
+            ramInfoLbl.Text = sprintf('来源: 离线仿真 (模型计算, 全 128 字 0x00–0x7F) | %s', datestr(now,'HH:MM:SS'));
         else
-            ramInfoLbl.Text = sprintf('来源: %s | %s', modeTxt, datestr(now,'HH:MM:SS'));
+            ramInfoLbl.Text = sprintf('来源: %s | 全部 128 字 (0x00–0x7F) | %s', modeTxt, datestr(now,'HH:MM:SS'));
+        end
+        % 校准页若已读产品, 同步更新其原始量数据源的 RAM 快照
+        if ~isempty(calibChip) && calibChip.ok
+            calibChip.ram = cache.ram;
+            fillCalibTables();
         end
         refreshLogView();
         % 顶部按钮读完自动切到 RAM 页签, 否则停在别的页签上会看不到结果
         switchToTab(tabRam);
     end
 
-    function onRefreshRamView(~,~)
-        if isempty(cache.ram)
-            onReadRam();
+    function onRamCellPick(ev)
+        try
+            ix = ev.Indices;
+            if isempty(ix), return; end
+            selRamRow = ix(1);
+            a = selRamRow - 1;
+            v = NaN;
+            if ~isempty(cache.ram) && a+1 <= numel(cache.ram), v = cache.ram(a+1); end
+            if isnan(v), v = hex2dec(strtrim(ramTbl.Data{selRamRow,4})); end
+            ramDetailTxt.Value = strsplit(ramDecode(a, v, cache.ram, true), sprintf('\n'));
+        catch
+        end
+    end
+
+    function onNvmCellPick(ev)
+        try
+            ix = ev.Indices;
+            if isempty(ix), return; end
+            selNvmRow = ix(1);
+            addr = hex2dec(strtrim(nvmTbl.Data{selNvmRow,1}));
+            hs = strtrim(nvmTbl.Data{selNvmRow,4});
+            v = NaN;
+            if ~strcmp(hs, '----'), v = hex2dec(hs); end
+            nvmDetailTxt.Value = strsplit(nvmDecode(addr, v, ddRegion.Value, true), sprintf('\n'));
+        catch
+        end
+    end
+
+    function onJumpFromRam()
+        a = selRamRow - 1;
+        if a < 0x40
+            uialert(fig, sprintf('RAM 0x%02X 属实时测量/调理区，Table 23 中无对应 NVM/Shadow 地址。\n仅有 0x45 与 0x48–0x76 映射到 NVM/Shadow 0x005 / 0x008–0x036。', a), '地址空间说明');
             return;
         end
-        fillRamTable(cache.ram);
+        switchToTab(tabNvm);
+        ddRegion.Value = 'nvm';
+        onRegionChanged();
+        mapAddr = a - 0x40;
+        if a == 0x45, mapAddr = 0x005; end
+        pg = floor(mapAddr/64) + 1;
+        pageDD.Value = pg;
+        onPageChanged();
+        nvmDetailTxt.Value = strsplit(nvmDecode(mapAddr, getNvmWordCached(mapAddr), 'nvm', true), sprintf('\n'));
+        nvmInfoLbl.Text = [strtrim(nvmInfoLbl.Text) sprintf(' ｜ 已自动切换到 RAM 0x%02X 对应的 NVM 地址 0x%03X', a, mapAddr)];
+    end
+
+    function onJumpFromNvm()
+        hs = strtrim(nvmTbl.Data{selNvmRow,1});
+        if isempty(hs) || hs(1) ~= '0'
+            uialert(fig, '请先在 NVM/Shadow 表中点击选中一个寄存器行', '未选中地址');
+            return;
+        end
+        addr = hex2dec(hs);
+        mapRam = -1;
+        if addr == 0x005, mapRam = 0x45;
+        elseif addr >= 0x008 && addr <= 0x036, mapRam = addr + 0x40;
+        end
+        if mapRam < 0
+            uialert(fig, sprintf('NVM/Shadow 0x%03X 无对应 RAM 输出内存地址 (Table 23)。\n可切换上方"区域"在 NVM 与 Shadow RAM 之间查看同一地址。', addr), '地址空间说明');
+            return;
+        end
+        switchToTab(tabRam);
+        ramDetailTxt.Value = strsplit(ramDecode(mapRam, getNvmWordCached(mapRam), cache.ram, true), sprintf('\n'));
+        ramInfoLbl.Text = [strtrim(ramInfoLbl.Text) sprintf(' ｜ 已自动切换到 NVM/Shadow 0x%03X 对应的 RAM 地址 0x%02X', addr, mapRam)];
+    end
+
+    function onCalibCellPick(k, ev)
+        try
+            ix = ev.Indices;
+            if isempty(ix), return; end
+            selCalibCh = k;  selCalibRow = ix(1);
+            itm = calibDefs.channels(k).items{selCalibRow};
+            Dx = []; Dc = [];
+            if ~isempty(calibXml)  && calibXml.ok,  Dx = zssc4169_ecas_calibeval(itm, calibXml.getWord,  cfg); end
+            if ~isempty(calibChip) && calibChip.ok, Dc = zssc4169_ecas_calibeval(itm, calibChip.getWord, cfg); end
+            lines = {sprintf('通道: %s ｜ 项目: %s ｜ 地址(NVM/Shadow): %s', ...
+                calibDefs.channels(k).title, itm.name, addrRange(itm)), ...
+                sprintf('瑞萨 GUI 属性: %s ｜ %s', itm.gui, itm.desc)};
+            if ~isempty(Dx), lines{end+1} = sprintf('配置文件值: %s → %s', valText(Dx, 200), Dx.mid); end
+            if ~isempty(Dc), lines{end+1} = sprintf('产品内部值: %s → %s', valText(Dc, 200), Dc.mid); end
+            calibDetailTxt.Value = lines;
+        catch
+        end
+    end
+
+    function onJumpFromCalib()
+        itm = calibDefs.channels(selCalibCh).items{selCalibRow};
+        a = itm.addr;
+        if a <= 0
+            uialert(fig, '该项为无地址的固定项', '地址说明');
+            return;
+        end
+        switchToTab(tabNvm);
+        ddRegion.Value = 'nvm';
+        onRegionChanged();
+        pageDD.Value = floor(a/64) + 1;
+        onPageChanged();
+        w = getNvmWordCached(a);
+        nvmDetailTxt.Value = strsplit(nvmDecode(a, w, 'nvm', true), sprintf('\n'));
+        nvmInfoLbl.Text = [strtrim(nvmInfoLbl.Text) sprintf(' ｜ 已自动切换到校准项 %s 所在 NVM 地址 0x%03X', itm.name, a)];
     end
 
     function fillRamTable(ramv)
         D = cell(128,6);
         for a = 0:127
             v = mod(round(ramv(a+1)), 65536);
+            % v3.1: Table 23 / §3.1 明确 0x00~0x3F 为 signed 16-bit (sint16, 补码),
+            %   0xFFFE 应显示 -2 而不是 65534；0x40~0x7F 为 SENT/SDM 无符号数据
+            decV = signed16(v);
+            if a >= 0x40
+                decV = v;
+            end
             D{a+1,1} = sprintf('0x%02X', a);
             D{a+1,2} = wrapCell(defs.ram{a+1,2}, RAM_FIX(2)-12);
-            D{a+1,3} = sprintf('%d', v);
+            D{a+1,3} = sprintf('%d', decV);
             D{a+1,4} = sprintf('0x%04X', v);
             if a < 64 && ~cfgOutHasSample()
                 % 配置文件未附实测样本 (Out0 全零): 0x00~0x3F 是实时测量量, 无出厂默认值可比
@@ -1389,31 +2175,33 @@ end
             end
         end
         ramTbl.Data = D;
+        if selRamRow >= 1 && selRamRow <= 128
+            a0 = selRamRow - 1;
+            v0 = ramv(a0+1);
+            ramDetailTxt.Value = strsplit(ramDecode(a0, v0, ramv, true), sprintf('\n'));
+        end
         drawnow;
     end
 
     % ---------------- v2.0: 配置文件导入与默认值对比 ----------------
-    function onCfgFileChanged(~,~)
+    function onCfgFileChanged(~,ev)
         key = ddCfgFile.Value;
         if isempty(key)
             % "浏览其他文件..." 项
+            prevKey = ev.PreviousValue;
+            if ~ischar(prevKey) || isempty(prevKey), prevKey = defCfgPath; end
             [fn, pth] = uigetfile('*.xml', '选择 ECAS 产品配置文件 (XML)');
-            if isempty(fn)
-                ddCfgFile.Value = curCfgKey;      % 取消 -> 恢复原选择
+            % 注意: uigetfile 取消时返回数值 0 (不是空), 不能只判 isempty
+            if isempty(fn) || (isnumeric(fn) && isequal(fn, 0)) || ...
+                    isempty(pth) || (isnumeric(pth) && isequal(pth, 0))
+                oldFcn = ddCfgFile.ValueChangedFcn;
+                ddCfgFile.ValueChangedFcn = [];
+                ddCfgFile.Value = prevKey;        % 取消 -> 恢复原选择, 不污染默认配置路径
+                ddCfgFile.ValueChangedFcn = oldFcn;
                 return;
             end
-            key = fullfile(pth, fn);
-            lbl = ['自定义: ' fn];
-            idx = find(strcmp(cfgPaths, key), 1);
-            if isempty(idx)
-                cfgLabels{end+1} = lbl;
-                cfgPaths{end+1}  = key;
-            else
-                cfgLabels{idx} = lbl;
-            end
-            ddCfgFile.Items     = [cfgLabels, {'浏览其他文件...'}];
-            ddCfgFile.ItemsData = [cfgPaths, {''}];
-            ddCfgFile.Value     = key;
+            key = fullfile(char(pth), char(fn));
+            setCfgDropdown(key, true);   % 只保留最后一次读取的自定义位置, 不累积历史
         end
         curCfgKey = key;
         % v3.0: 切换配置文件后不自动解析, 只置"待读取" —— 必须点顶部"读取配置文件"
@@ -1435,6 +2223,9 @@ end
             return;
         end
         xmlCfg = X;
+        iniCfg = [];                 % 读取 XML 后以 XML 为配置来源, 清掉先前 INI 覆盖
+        iniStatLbl.Text = '未导入';
+        iniStatLbl.FontColor = [0.45 0.5 0.55];
         curCfgKey = key;             % v3.0: 记录当前生效的配置文件, 供"保存 GUI 设置"写入
         cfgPending = false;
         cfgStatLbl.Text = sprintf('已载入 %d 页', numel(X.pageNames));
@@ -1442,23 +2233,27 @@ end
         zssc4169_ecas_log('info', 'GUI', '导入配置文件: %s (%d 页, %.2f s)', ...
             X.name, numel(X.pageNames), toc(t0));
         refreshCfgTables();
-        % 校准页若已读过配置文件, 同步刷新其"配置文件值"列
-        if ~isempty(calibXml) && calibXml.ok
-            calibXml = zssc4169_ecas_calibsrc('xml', xmlCfg);
-            fillCalibTables();
-        end
+        % 校准页"配置文件值"列同步 (清零后重新读取配置文件也一并恢复)
+        calibXml = zssc4169_ecas_calibsrc('xml', xmlCfg);
+        fillCalibTables();
     end
 
     function refreshCfgTables()
         if ~isempty(cache.ram)
             fillRamTable(cache.ram);
+        else
+            ramTbl.Data = blankRamTable();   % 无实测值时也立即刷新"配置文件默认"列
         end
         showCachedOrClear();
     end
 
     function xd = cfgDefaultRam(a)
-        % RAM 输出内存默认值: 0x00-0x3F 取 XML Out0 页, 0x40-0x7F 取 XML Out1 页
+        % RAM 输出内存默认值: INI 导入的 Table 23 配置镜像字优先, 否则取 XML Out0/Out1 页
         xd = NaN;
+        if ~isempty(iniCfg) && a+1 <= numel(iniCfg.ram)
+            xd = iniCfg.ram(a+1);
+            if ~isnan(xd), return; end
+        end
         if isempty(xmlCfg), return; end
         if a+1 <= numel(xmlCfg.out), xd = xmlCfg.out(a+1); end
     end
@@ -1471,14 +2266,20 @@ end
 
     function xd = cfgDefaultNvm(region, base, k)
         % NVM/Shadow 配置页默认值 (按芯片 flat 地址; Shadow 0x000 = Out0)
+        % INI 导入值优先于 XML, 且只作用于 NVM/Shadow 配置地址
         xd = NaN;
-        if isempty(xmlCfg), return; end
         if strcmp(region, 'shadow') && base == 0
+            if isempty(xmlCfg), return; end
             if k+1 <= numel(xmlCfg.out), xd = xmlCfg.out(k+1); end
-        else
-            a = base + k;
-            if a >= 0 && a < numel(xmlCfg.nvm), xd = xmlCfg.nvm(a+1); end
+            return;
         end
+        a = base + k;
+        if ~isempty(iniCfg) && a >= 0 && a < numel(iniCfg.nvm)
+            xd = iniCfg.nvm(a+1);
+            if ~isnan(xd), return; end
+        end
+        if isempty(xmlCfg), return; end
+        if a >= 0 && a < numel(xmlCfg.nvm), xd = xmlCfg.nvm(a+1); end
     end
 
     function s = cfgCellText(xd, v)
@@ -1676,6 +2477,7 @@ end
                 modeTxt, pname, base, sum(~isnan(w)), st.time);
         end
         nvmProgLbl.Text = '';
+        syncNvmToPages();
         refreshLogView();
         % 顶部按钮读完自动切到 NVM 页签, 否则停在别的页签上会看不到结果
         switchToTab(tabNvm);
@@ -1792,7 +2594,62 @@ end
         end
         btnReadNvm2.Enable = 'on'; btnReadNvmAll.Enable = 'on'; btnExportNvm.Enable = 'on';
         drawnow;
+        syncNvmToPages();
         refreshLogView();
+    end
+
+    function syncNvmToPages()
+    %SYNCNVMTOPAGES NVM 读完后, 把新配置同步到 RAM 解读 / 输入增益 / Data0 系数 / 校准页
+        flat = nan(1,1024);
+        for k = 1:nPages
+            w = nvmStore.pages{k};
+            if ~isempty(w) && any(~isnan(w))
+                n = min(64, numel(w));
+                flat((k-1)*64 + (1:n)) = mod(round(w(1:n)'), 65536);
+            end
+        end
+        if ~any(~isnan(flat)), return; end
+
+        % 1) Meas 0x207 -> 输入 / 计算链 页 aPGA / rsADC
+        w207 = flat(double(0x207)+1);
+        if ~isnan(w207)
+            try
+                g  = cfg.adc.gainTable(bitand(bitshift(w207,-6),15)+1);
+                rs = cfg.adc.rngTable(bitand(bitshift(w207,-4),3)+1);
+                if ~isnan(g)
+                    edGain.Value = g;
+                    if ~isnan(rs), edRs.Value = rs; end
+                end
+            catch
+            end
+        end
+        % 2) Data0 0x040 -> 实板标定系数 (供实板对比 / 输入计算链使用)
+        idx40 = double(0x040) + (1:64);
+        if all(~isnan(flat(idx40)))
+            try
+                [cfgHw, infoHw] = zssc4169_ecas_decode_data0(flat(idx40)', cfg);
+                hwCfg = cfgHw; hwCfgInfo = infoHw;
+            catch
+            end
+        end
+        % 3) 校准页产品值列 (仅在真板连接时用实读 NVM 刷新)
+        if ~isempty(hw)
+            calibChip = zssc4169_ecas_calibsrc('flat', flat, cache.ram);
+            fillCalibTables();
+        end
+        % 4) RAM 页解读列 (0x205 / 0x249 等配置字已更新)
+        if ~isempty(cache.ram)
+            fillRamTable(cache.ram);
+            try
+                if selRamRow >= 1 && selRamRow <= 128
+                    ramDetailTxt.Value = strsplit(ramDecode(selRamRow-1, ...
+                        cache.ram(selRamRow), cache.ram, true), sprintf('\n'));
+                end
+            catch
+            end
+        end
+        refreshResult();
+        zssc4169_ecas_log('info','GUI','NVM 读取已同步到其他页 (输入增益/Data0 系数/校准产品值/RAM 解读)');
     end
 
     function onExportNvm(~,~)
@@ -1839,6 +2696,115 @@ end
         refreshLogView();
     end
 
+    function onImportIni(~,~)
+    %ONIMPORTINI 导入瑞萨 memDump .ini (@addr hex), 按地址写入 NVM / Shadow / RAM
+    %   NVM: 0x000–0x3FF (16 页, 0x280 页仅前 16 字); Shadow: 0x000–0x28F (11 页)
+    %   RAM: 按 Table 23 映射 0x005→0x45, 0x008–0x036→0x48–0x76
+        key = strtrim(edIniFile.Value);
+        if isempty(key) || exist(key, 'file') ~= 2
+            [fn0, pth] = uigetfile({'*.ini','瑞萨 GUI memDump 格式 (*.ini)'}, ...
+                '选择要导入的 INI 文件');
+            if isempty(fn0) || (isnumeric(fn0) && isequal(fn0,0)) || ...
+                    isempty(pth) || (isnumeric(pth) && isequal(pth,0))
+                return;
+            end
+            key = fullfile(char(pth), char(fn0));
+            edIniFile.Value = key;
+        end
+        [~, fn] = fileparts(key);
+        try
+            txt = fileread(key);
+            lines = strsplit(txt, {'\r\n','\n','\r'}, 'CollapseDelimiters', false);
+        catch ME
+            iniStatLbl.Text = '读取失败';
+            iniStatLbl.FontColor = [0.75 0.2 0.2];
+            uialert(fig, ME.message, '导入 INI 失败');
+            return;
+        end
+        addrs = []; vals = []; nSkip = 0; nBad = 0;
+        for k = 1:numel(lines)
+            s = strtrim(lines{k});
+            if isempty(s) || s(1) == ';' || s(1) == '#', continue; end
+            tok = regexp(s, '^@\s*([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s*$', 'tokens', 'once');
+            if isempty(tok)
+                nBad = nBad + 1; continue;
+            end
+            a = hex2dec(tok{1}); v = hex2dec(tok{2});
+            if a < 0 || a > 0x3FF || v < 0 || v > 0xFFFF
+                nSkip = nSkip + 1; continue;
+            end
+            addrs(end+1,1) = a; %#ok<AGROW>
+            vals(end+1,1)  = mod(round(v), 65536); %#ok<AGROW>
+        end
+        if isempty(addrs)
+            iniStatLbl.Text = '无有效地址';
+            iniStatLbl.FontColor = [0.75 0.2 0.2];
+            uialert(fig, '未识别到 "@地址 HEX值" 格式 (地址范围 0x000–0x3FF)', '导入 INI 失败');
+            return;
+        end
+        % 地址→数值映射 (重复地址取最后一次)
+        wordMap = nan(1, 1024);
+        wordMap(addrs + 1) = vals;
+        hit = find(~isnan(wordMap)) - 1;
+
+        % v3.1: INI 是配置文件 -> 只写入配置文件侧 (配置文件默认 / 配置文件值),
+        %   不覆盖 nvmStore / shadowStore / cache.ram 的芯片实测值列
+        nNvm = 0; nSh = 0;
+        for a = hit
+            pg = floor(a / 64) + 1;
+            % NVM 0x000–0x3FF, 0x280 页仅 0x280–0x28F 可读 (0x290–0x2BF 跳过)
+            if pg <= nPages && ~(a >= 0x290 && a <= 0x2BF)
+                nNvm = nNvm + 1;
+            end
+            % Shadow 0x000–0x28F (11 页)
+            if a <= 0x28F
+                nSh = nSh + 1;
+            end
+        end
+
+        % RAM 镜像字 (Table 23): NVM/Shadow 0x005 ↔ RAM 0x45,
+        %   0x008–0x036 ↔ RAM 0x48–0x76 (仅填 RAM 页"配置文件默认"列)
+        ramMap = nan(1, 128);
+        if ~isnan(wordMap(double(0x005)+1))
+            ramMap(double(0x045)+1) = wordMap(double(0x005)+1);
+        end
+        idx36 = double(0x008:0x036);
+        ok36  = ~isnan(wordMap(idx36 + 1));
+        ramMap(idx36(ok36) + double(0x040) + 1) = wordMap(idx36(ok36) + 1);
+        nRam = numel(find(~isnan(ramMap)));
+
+        iniCfg = struct('nvm', wordMap, 'ram', ramMap, 'label', fn);
+        calibXml = zssc4169_ecas_calibsrc('flat', wordMap, []);
+        calibXml.label = ['配置文件: INI 导入 (' fn ')'];
+        calibXml.src   = 'INI';
+        refreshCfgTables();     % 刷新 RAM 页与 NVM/Shadow 页的"配置文件默认"列
+        fillCalibTables();      % 刷新校准页"配置文件值"列
+
+        nvmInfoLbl.Text = sprintf('来源: INI 导入 (%s) → 配置文件默认列 | NVM %d 字, Shadow %d 字, RAM 镜像 %d 字', ...
+            fn, nNvm, nSh, nRam);
+
+        iniStatLbl.Text = sprintf('已导入 %d 字', numel(hit));
+        iniStatLbl.FontColor = [0.08 0.5 0.36];
+        zssc4169_ecas_log('info', 'GUI', '导入 INI (仅配置文件列): %s | 有效 %d 字 (NVM %d, Shadow %d, RAM 镜像 %d), 跳过 %d 字, 忽略异常行 %d', ...
+            key, numel(hit), nNvm, nSh, nRam, nSkip, nBad);
+        refreshLogView();
+        drawnow;
+    end
+
+    function onIniPathEdited(~,~)
+    %ONINIPATHEDITED 手动修改/清空 INI 路径时撤销 INI 配置覆盖
+        iniCfg = [];
+        iniStatLbl.Text = '未导入';
+        iniStatLbl.FontColor = [0.45 0.5 0.55];
+        refreshCfgTables();
+        if ~isempty(xmlCfg) && xmlCfg.ok
+            calibXml = zssc4169_ecas_calibsrc('xml', xmlCfg);
+        else
+            calibXml = [];
+        end
+        fillCalibTables();
+    end
+
     function fillNvmTable(w, base, pname, region)
         D = cell(64,6);
         for k = 0:63
@@ -1871,6 +2837,13 @@ end
             end
         end
         nvmTbl.Data = D;
+        if selNvmRow >= 1 && selNvmRow <= 64
+            a0 = base + selNvmRow - 1;
+            hs0 = strtrim(D{selNvmRow,4});
+            v0 = NaN;
+            if ~strcmp(hs0, '----'), v0 = hex2dec(hs0); end
+            nvmDetailTxt.Value = strsplit(nvmDecode(a0, v0, region, true), sprintf('\n'));
+        end
         drawnow;
     end
 
@@ -1929,45 +2902,98 @@ end
     end
 
     function s = nvmNote(addr, v, hs, region, base) %#ok<INUSD>
+        s = nvmDecode(addr, v, region, false);
+    end
+
+    function s = nvmDecode(addr, v, region, full)
+    %NVMDECODE  NVM/Shadow 配置字位域与物理意义解读 (v3.1 扩展半桥/桥路电压)
+    %   full=false 返回单行摘要 (表格内显示); full=true 返回多行完整展开 (详情栏)
         s = '';
         if isnan(v), return; end
+        v = mod(round(double(v)), 65536);
+        vs = cfg.adc.vsens_V;
+        sp = '；'; if full, sp = sprintf('\n'); end
+        parts = {};
         try
-            if addr == 0x207
-                gc = bitand(bitshift(v,-6), 15);
-                rc = bitand(bitshift(v,-4), 3);
-                g  = cfg.adc.gainTable(gc+1);
-                rs = cfg.adc.rngTable(rc+1);
-                s = sprintf('MeasBr1Gain 码=%dHEX→aPGA=%.2f；MeasBr1Rngsh 码=%dHEX→rsADC=%.4f', gc, g, rc, rs);
-            elseif addr == 0x20B
-                gc = bitand(bitshift(v,-6), 15);
-                rc = bitand(bitshift(v,-4), 3);
-                s = sprintf('MeasTExt1Gain 码=%dHEX→%.1f；Rngsh 码=%dHEX→%.4f', ...
-                    gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
-            elseif addr == 0x25E
-                fl = bitand(bitshift(v,-6), 1023);
-                fd = bitand(v, 31);
-                s = sprintf('SentTxFrmLen=%d ticks；PauseEna=%d；SentTxFdmMd=%d', fl, bitand(bitshift(v,-5),1), fd);
-            elseif addr == 0x25F
-                s = sprintf('TickNum=%d；预分频8=%d', bitand(bitshift(v,-3), 127), bitand(bitshift(v,-2),1));
-            elseif addr == 0x3F5
-                s = sprintf('产品码 = 0x%04X', v);
-            elseif addr == 0x3F8 || addr == 0x3F9 || addr == 0x3FA
-                s = sprintf('NVM ID 字%d = 0x%04X', addr-0x3F8, v);
-            elseif addr == 0x16F
-                cs = bitand(v, 511);   % CondTempSource 为 16 位字低 9 位 (bits 8:0)
-                if cs == hex2dec('2E')
-                    csTxt = '片内 PTAT 温度 (0x23 T_int)';
-                elseif cs == hex2dec('30')
-                    csTxt = '外部温度传感器/二极管 (0x25 T_ext)';
-                else
-                    csTxt = '未定义编码';
-                end
-                s = sprintf('CondTempSource=0x%03X → %s（低9位; 0x2E=片内 PTAT, 0x30=外部温度传感器）', cs, csTxt);
-            elseif any(addr == [0x41 0x46 0x4B 0x51 0x56 0x5B 0x6D 0x72])
-                s = sprintf('权重字 0x%04X → nibble 权重 C0..C3 = %d/%d/%d/%d', v, ...
-                    bitand(v,15), bitand(bitshift(v,-4),15), bitand(bitshift(v,-8),15), bitand(bitshift(v,-12),15));
+            switch addr
+                case 0x207
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('全桥 AFE: MeasBr1Gain[9:6]=%dHEX→aPGA=%.2f, MeasBr1Rngsh[5:4]=%dHEX→rsADC=%.4f', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                    if full, parts{end+1} = sprintf('全桥 ADC 公式: Z=2^15·[(ΔV/VSENS)·aPGA+rsADC]+FB_AZ，VSENS=%.2f V', vs); end
+                case 0x205
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('半桥 AFE: MeasFsBrscmPGain[9:6]=%dHEX→aPGA=%.2f, MeasFsBrscmPRngsh[5:4]=%dHEX→rsADC=%.4f', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                    if full, parts{end+1} = sprintf('半桥 FS_BRSCM_p/_n/_AZ 三项必须用相同增益与量程 (手册 Table 2)；Z_hbrs_p=2^15·[(VBRP−VAFEDACP)/(VTOP−VBOT)·aPGA+rsADC]', vs); end
+                case 0x206
+                    mn = bitand(bitshift(v,-11), 15); mp = bitand(bitshift(v,-7), 15);
+                    parts{end+1} = sprintf('半桥 MUX/极性: MeasFsBrscmNMuxNSel[14:11]=%dHEX, MeasFsBrscmPMuxPSel[10:7]=%dHEX', mn, mp);
+                    if full, parts{end+1} = '0HEX/4HEX 对应正/负极性组合 (手册 Table 2)，决定 P2 半桥差分极性'; end
+                case 0x208
+                    mn = bitand(bitshift(v,-11), 15); mp = bitand(bitshift(v,-7), 15);
+                    parts{end+1} = sprintf('全桥 MUX: MeasBr1MuxNSel[14:11]=%dHEX, MeasBr1MuxPSel[10:7]=%dHEX (0=BR1P, 1=BR1N)', mn, mp);
+                case 0x20D
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('全桥归零 BR1_OFFSET: Gain[9:6]=%dHEX→%.2f, Rngsh[5:4]=%dHEX→%.4f (须与 0x207 相同)', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                case 0x221
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('半桥归零 FS_BRSCM_AZ: Gain[9:6]=%dHEX→%.2f, Rngsh[5:4]=%dHEX→%.4f (须与 0x205 相同)', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                case 0x223
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('第2次半桥 FS_BRSCM_n: Gain[9:6]=%dHEX→%.2f, Rngsh[5:4]=%dHEX→%.4f', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                case 0x224
+                    mn = bitand(bitshift(v,-11), 15); mp = bitand(bitshift(v,-7), 15);
+                    parts{end+1} = sprintf('FS_BRSCM_n MUX/极性: MuxNSel[14:11]=%dHEX, MuxPSel[10:7]=%dHEX', mn, mp);
+                case 0x249
+                    R = zssc4169_ecas_hbref(v, vs);
+                    parts{end+1} = R.note;
+                    if full
+                        parts{end+1} = sprintf('NVM/Shadow 0x249 (AppCfg 页), 非 RAM 输出内存地址；Table 3 范围 (5,95)%% 桥路供电，标称 (VTOP−VBOT)/2 = %.3f V', R.vNom);
+                        parts{end+1} = sprintf('VAFEDACP = %.2f%% × VTOP_BOT = %.4f V（供 §7.3.1.2 半桥与共模公式使用）', R.pct, R.vRef);
+                    end
+                case {0x247, 0x248}
+                    parts{end+1} = sprintf('AfedacSet%d: RngSel[12:10]=%d, N[9:5]=%d, P[4:0]=%d (Table 19 AFEGAIN 检查用)', ...
+                        addr-0x246, bitand(bitshift(v,-10),7), bitand(bitshift(v,-5),31), bitand(v,31));
+                case 0x20B
+                    gc = bitand(bitshift(v,-6), 15); rc = bitand(bitshift(v,-4), 3);
+                    parts{end+1} = sprintf('MeasTExt1Gain 码=%dHEX→%.1f；Rngsh 码=%dHEX→%.4f', ...
+                        gc, cfg.adc.gainTable(gc+1), rc, cfg.adc.rngTable(rc+1));
+                case 0x25E
+                    fl = bitand(bitshift(v,-6), 1023); fd = bitand(v, 31);
+                    parts{end+1} = sprintf('SentTxFrmLen=%d ticks；PauseEna=%d；SentTxFdmMd=%d', fl, bitand(bitshift(v,-5),1), fd);
+                case 0x25F
+                    parts{end+1} = sprintf('TickNum=%d；预分频8=%d', bitand(bitshift(v,-3), 127), bitand(bitshift(v,-2),1));
+                case 0x3F5
+                    parts{end+1} = sprintf('产品码 = 0x%04X', v);
+                case {0x3F8, 0x3F9, 0x3FA}
+                    parts{end+1} = sprintf('NVM ID 字%d = 0x%04X', addr-0x3F8, v);
+                case 0x16F
+                    cs = bitand(v, 511);   % Table 27: CondTempSource bits[8:0] (低 9 位)
+                    if cs == hex2dec('2E'), csTxt = '片内 PTAT 温度 (0x23 T_int)';
+                    elseif cs == hex2dec('30'), csTxt = '外部温度传感器/二极管 (0x25 T_ext)';
+                    else, csTxt = '未定义编码'; end
+                    parts{end+1} = sprintf('Table 27 bits[8:0]=0x%03X (Table 4: 0x2E=片内, 0x30=外部) → %s', cs, csTxt);
+                case {0x41 0x46 0x4B 0x51 0x56 0x5B 0x6D 0x72}
+                    parts{end+1} = sprintf('权重字 0x%04X → nibble 权重 C0..C3 = %d/%d/%d/%d', v, ...
+                        bitand(v,15), bitand(bitshift(v,-4),15), bitand(bitshift(v,-8),15), bitand(bitshift(v,-12),15));
             end
         catch
+        end
+        if full
+            [nm, cn] = nvmLookup(addr, '');
+            space = 'NVM 配置区 (OWI 52 26, 0x000–0x3FF)';
+            if strcmp(region, 'shadow')
+                space = 'Shadow RAM 配置区 (OWI 52 22, 0x000–0x28F)';
+            end
+            head = {sprintf('地址空间: %s ｜ 地址 0x%03X ｜ 字段: %s', space, addr, nm), ...
+                    sprintf('原始值: %d (0x%04X) ｜ %s', v, v, cn)};
+            s = strjoin([head, parts], sprintf('\n'));
+        else
+            s = strjoin(parts, sp);
         end
     end
 
@@ -1978,44 +3004,73 @@ end
         try
             switch a
                 case 0x00
-                    s = sprintf('半桥原始值 HB_raw=%d；p_hb=(0x00-0x0E)/2^15=%.5f (HB_AZ=%d)', sv, ...
-                        (sv - signed16(ramv(0x0E+1)))/32768, signed16(ramv(0x0E+1)));
+                    hbAz = signed16(ramv(0x0E+1));
+                    pHb = (sv - hbAz)/32768;
+                    [aPGA_hb, rs_hb, hbRef] = hbAfeParams();
+                    dvHb = cA.adc.vsens_V * (pHb - rs_hb)/aPGA_hb * 1000;   % mV
+                    s = sprintf('半桥原始值 FS_BRSCM_p=%d；p_hb=(0x00-0x0E)/2^15=(%d-%d)/2^15=%.5f；反推 ΔV_hb≈%.4f mV (aPGA=%.2f, rs=%.4f, VSENS=%.1fV)', ...
+                        sv, sv, hbAz, pHb, dvHb, aPGA_hb, rs_hb, cA.adc.vsens_V);
+                    if ~isempty(hbRef)
+                        s = [s sprintf('；半桥参考 VAFEDACP=%.2f%%×%.1fV=%.4f V (0x249)', hbRef.pct, hbRef.vBridge, hbRef.vRef)];
+                    end
                 case 0x01
-                    vin = zssc4169_ecas_adc2mv(sv - signed16(ramv(0x04+1)), cA.adc);
-                    s = sprintf('FB_raw=%d；p=(0x01-0x04)/2^15=%.5f (FB_AZ=%d)；反推 ΔV≈%.2f mV (aPGA=%.2f, rs=%.4f)', ...
-                        sv, (sv - signed16(ramv(0x04+1)))/32768, signed16(ramv(0x04+1)), vin, cA.adc.aPGA, cA.adc.rsADC);
+                    fbAz = signed16(ramv(0x04+1));
+                    p = (sv - fbAz)/32768;
+                    vin = zssc4169_ecas_adc2mv(sv - fbAz, cA.adc);
+                    s = sprintf('FB_raw=%d；p=(0x01-0x04)/2^15=(%d-%d)/2^15=%.5f；反推 ΔV≈%.2f mV；VADC_IN=VSENS·p=%.4f V (aPGA=%.2f, rs=%.4f)', ...
+                        sv, sv, fbAz, p, vin, cA.adc.vsens_V*p, cA.adc.aPGA, cA.adc.rsADC);
                 case 0x02
-                    [~,degC] = zssc4169_ecas_temp(v, cA.channels.IcT);
+                    [~,degC] = zssc4169_ecas_temp(sv, cA.channels.IcT);
                     s = sprintf('片内 PTAT 原始温度 ADC (0x02→IcT→0x23)；raw/2^15=%.5f → %.2f °C [%s系数]；补偿变量 t 取 0x28，不是本值', ...
-                        v/32768, degC, coeffTag());
+                        sv/32768, degC, coeffTag());
                 case 0x03
-                    [~,degC] = zssc4169_ecas_temp(v, cA.channels.ExtT);
+                    [~,degC] = zssc4169_ecas_temp(sv, cA.channels.ExtT);
                     s = sprintf('外部二极管原始温度 ADC (0x03→ExtT→0x25)；raw/2^15=%.5f → %.2f °C [%s系数]；本板补偿用此通道 (0x28=0x25)', ...
-                        v/32768, degC, coeffTag());
+                        sv/32768, degC, coeffTag());
                 case 0x04
                     fb1 = signed16(ramv(0x01+1));
                     vin = zssc4169_ecas_adc2mv(fb1 - sv, cA.adc);
-                    s = sprintf('全桥自动归零 FB_AZ=%d；p=(0x01-0x04)/2^15=(%d-%d)/2^15=%.5f；反推 ΔV≈%.2f mV', ...
-                        sv, fb1, sv, (fb1 - sv)/32768, vin);
+                    s = sprintf('全桥自动归零 FB_AZ=%d；p=(0x01-0x04)/2^15=(%d-%d)/2^15=%.5f；反推 ΔV≈%.2f mV；VADC_IN=VSENS·p=%.4f V', ...
+                        sv, fb1, sv, (fb1 - sv)/32768, vin, cA.adc.vsens_V*(fb1 - sv)/32768);
                 case 0x05
                     s = 'AFEGAIN 检查1 原始值 FS_GAIN_1';
                 case 0x06
-                    s = sprintf('AFEGAIN 检查2 原始值 FS_GAIN_2；差值 0x06-0x05=%d 应等于 0x21=%d', v - ramv(0x05+1), signed16(ramv(0x21+1)));
+                    s = sprintf('AFEGAIN 检查2 原始值 FS_GAIN_2=%d；差值 0x06-0x05=%d 应等于 0x21=%d', ...
+                        sv, sv - signed16(ramv(0x05+1)), signed16(ramv(0x21+1)));
                 case 0x0E
-                    s = sprintf('半桥自动归零 HB_AZ=%d；p_hb=(0x00-0x0E)/2^15=(%d-%d)/2^15=%.5f', ...
-                        sv, signed16(ramv(0x00+1)), sv, (signed16(ramv(0x00+1)) - sv)/32768);
+                    hbP = signed16(ramv(0x00+1));
+                    pHb = (hbP - sv)/32768;
+                    [aPGA_hb, rs_hb, hbRef] = hbAfeParams();
+                    dvHb = cA.adc.vsens_V * (pHb - rs_hb)/aPGA_hb * 1000;
+                    s = sprintf('半桥自动归零 FS_BRSCM_AZ=%d；p_hb=(0x00-0x0E)/2^15=(%d-%d)/2^15=%.5f；反推 ΔV_hb≈%.4f mV', ...
+                        sv, hbP, sv, pHb, dvHb);
+                    if ~isempty(hbRef)
+                        s = [s sprintf('；半桥参考 VAFEDACP=%.4f V (0x249)', hbRef.vRef)];
+                    end
                 case 0x0F
-                    s = '半桥第二测量 FS_BRSCM_n（与 0x00 一起用于共模检查）';
+                    zp = signed16(ramv(0x00+1)); zn = signed16(ramv(0x0F+1));
+                    zcm = (zp - zn)/2;
+                    [~,~,hbRef] = hbAfeParams();
+                    s = sprintf('第2次半桥 FS_BRSCM_n=%d；与 0x00(%d) 构成共模差分 Zbrscm=(Z_p−Z_n)/2=%.1f (§7.3.1.2)，共模电压=(VBRP+VBRN)/2', ...
+                        zn, zp, zcm);
+                    if ~isempty(hbRef)
+                        s = [s sprintf('；参考反电压 VAFEDACP=%.4f V (%.2f%%×%.1fV)', hbRef.vRef, hbRef.pct, hbRef.vBridge)];
+                    end
                 case 0x11
-                    s = sprintf('out_norm=%.5f → %.3f bar；FC1=本值>>2=%d', sv/32768, sv/32768*100, min(floor(max(sv,0)/4),4088));
+                    s = sprintf('out_norm=%.5f → %.3f bar；FC1=本值>>2=%d；VADC_IN=VSENS·p=%.4f V', ...
+                        sv/32768, sv/32768*100, min(floor(max(sv,0)/4),4088), cA.adc.vsens_V*sv/32768);
                 case 0x15
-                    s = sprintf('半桥调理输出 HB OP=%d；应等于 0x2C=%d', sv, signed16(ramv(0x2C+1)));
+                    hbNorm = signed16(ramv(0x2C+1));
+                    s = sprintf('半桥调理输出 HB OP=%d；out_hb=%.5f → FC2=本值>>2=%d；应等于 0x2C=%d', ...
+                        sv, sv/32768, min(floor(max(sv,0)/4),4088), hbNorm);
                 case 0x21
                     s = sprintf('gain_diff=%d；校验 0x06-0x05=%d', sv, signed16(ramv(0x06+1)) - signed16(ramv(0x05+1)));
                 case 0x23
-                    s = sprintf('T_int=%.3f °C (=本值÷32768×100)，片内温度调理结果 (0x02→IcT)', sv/32768*100);
+                    s = sprintf('T_int=%.3f °C (=本值÷8=SENT 计数, 按 Eq.8 温标反算; 归一化 %.3f%%)，片内温度调理结果 (0x02→IcT)', ...
+                        zssc4169_ecas_sent2deg(sv, cA.channels.IcT), sv/32768*100);
                 case 0x25
-                    s = sprintf('T_ext=%.3f °C (=本值÷32768×100)，外部温度调理结果 (0x03→ExtT)；本板补偿取此值 (0x28=0x25)', sv/32768*100);
+                    s = sprintf('T_ext=%.3f °C (=本值÷8=SENT 计数, 按 Eq.8 温标反算; 归一化 %.3f%%)，外部温度调理结果 (0x03→ExtT)；本板补偿取此值 (0x28=0x25)', ...
+                        zssc4169_ecas_sent2deg(sv, cA.channels.ExtT), sv/32768*100);
                 case 0x28
                     if sv == signed16(ramv(0x25+1))
                         srcTxt = '外部温度 0x25 (T_ext, 0x03→ExtT)';
@@ -2029,7 +3084,16 @@ end
                 case 0x2A
                     s = sprintf('限幅后 FB 输出；SENT FC1=本值>>2=%d；应等于 min(0x11,16352)', min(floor(max(sv,0)/4),4088));
                 case 0x2C
-                    s = sprintf('半桥归一化 hbr1_norm；应等于 0x15=%d；FC2≈%d', signed16(ramv(0x15+1)), min(floor(max(sv,0)/4),4088));
+                    [~,~,hbRef] = hbAfeParams();
+                    s = sprintf('半桥归一化 hbr1_norm=%d (out_hb=%.5f)；应等于 0x15=%d；FC2≈%d；VADC_IN=VSENS·out_hb=%.4f V', ...
+                        sv, sv/32768, signed16(ramv(0x15+1)), min(floor(max(sv,0)/4),4088), cA.adc.vsens_V*sv/32768);
+                    if ~isempty(hbRef)
+                        s = [s sprintf('；半桥参考 VAFEDACP=%.4f V (0x249)', hbRef.vRef)];
+                    end
+                case 0x37
+                    s = sprintf('桥路共模电压原始值 brscm_mean=%d；Zbrscm 由半桥 0x00/0x0F 差分得到 (§7.3.1.2)', sv);
+                case 0x39
+                    s = sprintf('共模调理结果 brscm_debug=%d；用于 BRSCMRNG 泄漏/共模故障检查', sv);
                 case 0x79
                     s = sprintf('SENT FC2 输出 (0x2C>>2=%d；命令模式下常为 0 未刷新)', min(floor(max(signed16(ramv(0x2C+1)),0)/4),4088));
                 case 0x7A
@@ -2042,6 +3106,70 @@ end
                     s = sprintf('CRC = 0x%04X', v);
             end
         catch
+        end
+    end
+
+    function w = getNvmWordCached(addr)
+    %GETNVMWORDCACHED 取已读 NVM/Shadow 页中的配置字；未读时退回当前 XML 默认值
+        w = NaN;
+        try
+            base = floor(addr/64)*64;
+            idx  = base/64 + 1;
+            st = nvmStore;
+            if strcmp(ddRegion.Value, 'shadow'), st = shadowStore; end
+            if idx <= numel(st.pages) && st.ok(idx) && ~isempty(st.pages{idx})
+                k = addr - base + 1;
+                if k >= 1 && k <= numel(st.pages{idx}), w = st.pages{idx}(k); end
+            end
+        catch
+        end
+        if isnan(w)
+            try, w = cfgDefaultNvm(ddRegion.Value, base, addr-base); catch, end
+        end
+    end
+
+    function [aPGA, rs, hbRef] = hbAfeParams()
+    %HBAFEPARAMS 半桥 AFE 增益/量程 (0x205) 与半桥参考电压 (0x249)
+        w205 = getNvmWordCached(0x205);
+        if isnan(w205)
+            aPGA = cfg.adc.aPGA; rs = cfg.adc.rsADC;
+        else
+            gc = bitand(bitshift(w205,-6), 15); rc = bitand(bitshift(w205,-4), 3);
+            aPGA = cfg.adc.gainTable(gc+1); rs = cfg.adc.rngTable(rc+1);
+            if isnan(aPGA), aPGA = cfg.adc.aPGA; end
+            if isnan(rs), rs = cfg.adc.rsADC; end
+        end
+        w249 = getNvmWordCached(0x249);
+        if ~isnan(w249)
+            hbRef = zssc4169_ecas_hbref(w249, cfg.adc.vsens_V);
+        else
+            hbRef = [];
+        end
+    end
+
+    function s = ramDecode(a, v, ramv, full)
+    %RAMDECODE  RAM 输出内存寄存器完整展开解读 (v3.1): 地址空间 + 有符号值 + 位/公式/关联寄存器
+        v = mod(round(double(v)), 65536);
+        decV = signed16(v);
+        if a >= 0x40, decV = v; end
+        rc = defs.ram(a+1, 2:3);  nm = rc{1};  cn = rc{2};
+        extra = ramNote(a, v, ramv);
+        space = 'RAM 输出内存 (OWI 52 2A, 0x00–0x7F)';
+        if a <= 0x3F
+            typ = 'signed 16-bit (sint16, 补码左对齐; Table 23 §3.1, 无对应 NVM/Shadow 地址)';
+        else
+            mapAddr = sprintf('0x%03X', a-0x40);
+            if a == 0x45, mapAddr = '0x005'; end
+            typ = ['无符号 16-bit (SENT/SDM/状态); Table 23 对应 NVM/Shadow 地址 ' mapAddr];
+        end
+        head = {sprintf('地址空间: %s ｜ 地址 0x%02X ｜ 寄存器: %s', space, a, nm), ...
+                sprintf('原始值: %d (0x%04X) ｜ 类型: %s', decV, v, typ), ...
+                sprintf('字段说明: %s', cn)};
+        lines = [head, {extra}];
+        if full
+            s = strjoin(lines, sprintf('\n'));
+        else
+            s = extra;
         end
     end
 
@@ -2082,14 +3210,19 @@ end
             srcUse = 'XML系数';
         end
         r = @(a) mod(round(ramv(a+1)),65536);
-        fbraw = r(0x01); fbaz = r(0x04); traw = r(0x02); texraw = r(0x03);
-        hbraw = signed16(r(0x00)); hbaz = signed16(r(0x0E));   % 带符号, 与模型 p_hb=(HB_raw-HB_AZ)/2^15 一致
-        fbop  = signed16(r(0x11)); brnorm = r(0x2A); fc1raw = r(0x7A); fc2raw = r(0x79);
+        % v3.1: Table 23 0x00~0x3F 全为 sint16 补码，统一按有符号读出 (0xFFFE → -2)
+        fbraw = signed16(r(0x01)); fbaz = signed16(r(0x04));
+        traw = signed16(r(0x02)); texraw = signed16(r(0x03));
+        hbraw = signed16(r(0x00)); hbaz = signed16(r(0x0E));
+        fbop  = signed16(r(0x11)); brnorm = signed16(r(0x2A));
+        fc1raw = r(0x7A); fc2raw = r(0x79);   % SENT 快通道为无符号计数
         tint  = signed16(r(0x23)); text_ = signed16(r(0x25)); tcomp = signed16(r(0x28));
-        hbop  = signed16(r(0x15)); hbnorm = r(0x2C);
+        hbop  = signed16(r(0x15)); hbnorm = signed16(r(0x2C));
 
         [~, IntM] = zssc4169_ecas_temp(traw, cfgUse.channels.IcT);
         [~, ExtM] = zssc4169_ecas_temp(texraw, cfgUse.channels.ExtT);
+        tintDeg = zssc4169_ecas_sent2deg(tint,  cfgUse.channels.IcT);
+        textDeg = zssc4169_ecas_sent2deg(text_, cfgUse.channels.ExtT);
         % 芯片实际温度补偿源: 0x28 br1_T_comp = 0x25 T_ext(外部二极管) 还是 0x23 T_int(片内 PTAT)
         if tcomp == text_
             chipSrc = 'ext'; chipSrcTxt = '外部温度 0x25 (T_ext)';
@@ -2123,14 +3256,14 @@ end
             sprintf('读取时间        : %s   (COM %s, %s)', datestr(now,'yyyy-mm-dd HH:MM:SS'), hw.portName, hwDesc), ...
             sprintf('模型系数来源    : %s', srcUse), ...
             sprintf('0x01 FB_raw     : %5d  (0x04 自动归零=%d)  → FB_raw−FB_AZ=%d, p=(raw-AZ)/2^15=%.6f, 反推 ΔV≈%.2f mV', fbraw, signed16(fbaz), signed16(fbraw)-signed16(fbaz), (signed16(fbraw)-signed16(fbaz))/32768, vin), ...
-            sprintf('0x02 T_int raw  : %5d → IcT(%s)=%.3f °C  [芯片 0x23=%d → %.3f °C]', traw, srcUse, IntM, tint, tint/32768*100), ...
-            sprintf('0x03 T_ext raw  : %5d → ExtT(%s)=%.3f °C  [芯片 0x25=%d → %.3f °C]', texraw, srcUse, ExtM, text_, text_/32768*100), ...
+            sprintf('0x02 T_int raw  : %5d → IcT(%s)=%.3f °C  [芯片 0x23=%d → %.3f °C]', traw, srcUse, IntM, tint, tintDeg), ...
+            sprintf('0x03 T_ext raw  : %5d → ExtT(%s)=%.3f °C  [芯片 0x25=%d → %.3f °C]', texraw, srcUse, ExtM, text_, textDeg), ...
             sprintf('温度补偿源选择  : %s  模型 T=%.3f °C → T_comp=%d (t=%.5f)  [%s]', tempSrcLabel(), Rm.T_C, Rm.T_compRaw, Rm.t, srcMatchTxt), ...
             sprintf('芯片实际补偿源  : %s  [0x28=%d, =0x25? %s, =0x23? %s, t=%.5f]', chipSrcTxt, tcomp, yn(tcomp==text_), yn(tcomp==tint), tcomp/32768), ...
             sprintf('0x11 FB OP      : %5d   → 模型=%d (%.2f)   → out=%.5f → %.3f bar', fbop, Rm.FB_OP, Rm.FB_OP_float, fbop/32768, fbop/32768*100), ...
             sprintf('0x2A br1_norm   : %5d   (应=min(FB_OP,16352)=%d)   0x7A FC1=%d (应=FB_OP>>2=%d)', brnorm, brcalc, fc1raw, fc1calc), ...
             sprintf('0x15 HB OP      : %5d   → 模型=%d (%.2f)   [0x00 HB_raw=%d, 0x0E HB_AZ=%d, 0x2C=%d]', hbop, Rm.HB_OP, Rm.HB_OP, hbraw, signed16(hbaz), hbnorm), ...
-            sprintf('0x23 T_int out  : %5d → %.3f °C ; 0x25 T_ext out: %d → %.3f °C', tint, tint/32768*100, text_, text_/32768*100), ...
+            sprintf('0x23 T_int out  : %5d → %.3f °C ; 0x25 T_ext out: %d → %.3f °C', tint, tintDeg, text_, textDeg), ...
             sprintf('模型(%s): T_comp源=%s T=%.3f°C out=%.5f bar FB_OP=%d FC1=%d HB_OP=%d', ...
                 srcUse, tempSrcShort(), Rm.T_C, Rm.physBar, Rm.FB_OP, Rm.FC1, Rm.HB_OP), ...
             sprintf('对照(XML系数)  : T=%.3f°C out=%.5f bar FB_OP=%d FC1=%d (实板 Data0 标定与 XML 不同, 仅参考)', ...
@@ -2142,8 +3275,8 @@ end
         D(2,:)  = {'FB 自动归零 (0x04)', sprintf('%d', fbaz), sprintf('%d', Rm.FB_AZ), sprintf('调理输入 p=(0x01-0x04)/2^15=(%d-%d)/2^15；净计数 FB_raw−FB_AZ=%d', fbraw, fbaz, signed16(fbraw)-signed16(fbaz))};
         D(3,:)  = {'反推 ΔV (mV)', sprintf('%.2f', vin), sprintf('%.2f', vinM), '由 p=(0x01-0x04)/2^15 按 Meas 0x207 的 aPGA/rsADC 反推'};
         D(4,:)  = {sprintf('温度 raw 输入 (%s 选定)', tempSrcShort()), sprintf('%d', rawSel), sprintf('%d', Rm.T_raw), sprintf('0x02 片内=%d, 0x03 外部=%d；当前补偿源=%s', traw, texraw, tempSrcLabel())};
-        D(5,:)  = {'T_int 温度 (°C, 0x02→0x23)', sprintf('%.3f', tint/32768*100), sprintf('%.3f', IntM), '芯片 0x23 vs IcT 多项式(0x02 片内 raw)'};
-        D(6,:)  = {'T_ext 温度 (°C, 0x03→0x25)', sprintf('%.3f', text_/32768*100), sprintf('%.3f', ExtM), '芯片 0x25 vs ExtT 多项式(0x03 外部 raw)'};
+        D(5,:)  = {'T_int 温度 (°C, 0x02→0x23)', sprintf('%.3f', tintDeg), sprintf('%.3f', IntM), '芯片 0x23 vs IcT 多项式(0x02 片内 raw)'};
+        D(6,:)  = {'T_ext 温度 (°C, 0x03→0x25)', sprintf('%.3f', textDeg), sprintf('%.3f', ExtM), '芯片 0x25 vs ExtT 多项式(0x03 外部 raw)'};
         D(7,:)  = {'FB OP (0x11)', sprintf('%d', fbop), sprintf('%d', Rm.FB_OP), ['芯片 vs 模型(' srcUse ', p 扣自动归零)']};
         D(8,:)  = {'br1_norm (0x2A)', sprintf('%d', brnorm), sprintf('%d', Rm.br1_norm), '限幅: min(FB_OP,16352)'};
         D(9,:)  = {'SENT FC1 (0x7A)', sprintf('%d', fc1raw), sprintf('%d', Rm.FC1), '= FB_OP >> 2 (最大 4088)'};
@@ -2161,7 +3294,7 @@ end
         cmpTbl.Data = D;
         liveInfoLbl.Text = sprintf('已读取 @ %s (%s)', datestr(now,'HH:MM:SS'), srcUse);
         zssc4169_ecas_log('info', 'GUI', '实板对比完成: 补偿源=%s(芯片 %s), FB_OP 芯片=%d / 模型=%d, HB_OP 芯片=%d / 模型=%d, T_sel 模型=%.3f °C, T_int 芯片=%.3f/模型=%.3f, T_ext 芯片=%.3f/模型=%.3f, FC1=%d/%d', ...
-            tempSrcLabel(), chipSrcTxt, fbop, Rm.FB_OP, hbop, Rm.HB_OP, Rm.T_C, tint/32768*100, IntM, text_/32768*100, ExtM, fc1raw, Rm.FC1);
+            tempSrcLabel(), chipSrcTxt, fbop, Rm.FB_OP, hbop, Rm.HB_OP, Rm.T_C, tintDeg, IntM, textDeg, ExtM, fc1raw, Rm.FC1);
         if ~strcmp(chipSrc, tempSrc) && ~strcmp(chipSrc, 'unknown')
             zssc4169_ecas_log('warn', 'GUI', '温度补偿源选择(%s)与芯片 0x28 实际使用(%s)不一致, FB_OP 模型=%d 与芯片=%d 会存在偏差', ...
                 tempSrcLabel(), chipSrcTxt, Rm.FB_OP, fbop);
@@ -2221,22 +3354,40 @@ end
     % ---------------- 计算与显示 ----------------
     function c = cfgWithEdits()
         c = cfg;
-        c.adc.aPGA  = edGain.Value;
-        c.adc.rsADC = edRs.Value;
+        % v3.2: 输入框允许留空 (清零本页后), 留空则回退配置默认值
+        if ~isempty(edGain.Value), c.adc.aPGA  = edGain.Value; end
+        if ~isempty(edRs.Value),   c.adc.rsADC = edRs.Value; end
     end
 
     function R = buildModel()
+        trawIn = edTraw.Value;
+        if isempty(trawIn), trawIn = defTraw; end
+        args = {'T_raw', round(trawIn), 'TempSource', tempSrc, 'Config', baseCfg()};
         if ~isempty(simFB_raw)
-            % 从芯片读入后精确回代: 直接用 0x01 原始值 (ΔV 框仅显示, 两位小数舍入不影响 p)
-            R = zssc4169_ecas_model('FB_raw', simFB_raw, 'FB_AZ', simFB_AZ, ...
-                'T_raw', round(edTraw.Value), 'TempSource', tempSrc, 'Config', baseCfg());
+            % 从芯片读入后精确回代: 直接用 0x01 原始值 (ΔV 框仅作显示)
+            args = [args {'FB_raw', simFB_raw, 'FB_AZ', simFB_AZ}]; %#ok<AGROW>
         else
-            R = zssc4169_ecas_model('Vin_mV', edVin.Value, 'FB_AZ', 0, ...
-                'T_raw', round(edTraw.Value), 'TempSource', tempSrc, 'Config', baseCfg());
+            vinIn = edVin.Value;
+            if isempty(vinIn), vinIn = defVin; end
+            args = [args {'Vin_mV', vinIn, 'FB_AZ', 0}]; %#ok<AGROW>
         end
+        % 半桥 0x00/0x0E 用于计算 SENT FC2 (半桥通道), 有值即输出
+        if ~isempty(edHbP.Value) && ~isempty(edHbAz.Value) && (edHbP.Value ~= 0 || edHbAz.Value ~= 0)
+            args = [args {'HB_raw', round(edHbP.Value), 'HB_AZ', round(edHbAz.Value)}]; %#ok<AGROW>
+        end
+        R = zssc4169_ecas_model(args{:});
     end
 
-    function refreshResult()
+    function refreshResult(zeroVals)
+        if nargin < 1, zeroVals = false; end
+        if strcmp(calcMode, 'hb')
+            refreshHbResult(zeroVals);
+            return;
+        end
+        if ~fbInputsReady()
+            blankResult(zeroVals);
+            return;
+        end
         try
             R = buildModel();
         catch ME
@@ -2258,7 +3409,7 @@ end
         end
 
         D = cell(18,4);
-        D(1,:)  = {'① ΔV 桥路差分电压', sprintf('%.2f', R.Vin_mV), 'mV', vinNote};
+        D(1,:)  = {'① ΔV 桥路差分电压', sprintf('%.4f', R.Vin_mV), 'mV', vinNote};
         D(2,:)  = {'② VADC_IN = VIN·aPGA + rs·VSENS', sprintf('%.4f', R.VADC_IN), 'V', sprintf('aPGA=%.2f, rsADC=%.4f, VSENS=%.1fV', R.aPGA, R.rsADC, R.VSENS)};
         D(3,:)  = {'③ FB_raw (FB 原始值, 0x01)', sprintf('%.1f', R.FB_raw_float), sprintf('%d / 0x%04X', R.FB_raw, mod(R.FB_raw,65536)), fbNote};
         D(4,:)  = {'④ FB_AZ (0x04 自动归零)', sprintf('%d', R.FB_AZ), sprintf('0x%04X', mod(R.FB_AZ,65536)), azNote};
@@ -2277,24 +3428,25 @@ end
         D(15,:) = {'⑮ br1_norm (0x2A)', sprintf('%d', R.br1_norm), sprintf('0x%04X', mod(R.br1_norm,65536)), 'min(FB_OP, 16352) 削顶'};
         D(16,:) = {'⑯ SENT FC1 (0x7A)', sprintf('%d', R.FC1), sprintf('0x%04X', R.FC1), 'FC1 = floor(br1_norm/4) = FB_OP >> 2'};
         D(17,:) = {sprintf('⑰ 温度输出 (%s)', outAddr), sprintf('%.2f', R.T_C), '°C', ...
-            sprintf('%s out = %.6f×2^15 = %d（温度补偿源=%s, 系数=%s）', polyName, R.T_norm, round(R.T_outRaw), tempSrcShort(), coeffTag())};
+            sprintf('%s out = %.6f×2^15 = %d (归一化 %.3f%%) → %d/8 SENT 计数 → Eq.8 温标 °C（补偿源=%s, 系数=%s）', ...
+                polyName, R.T_norm, round(R.T_outRaw), R.T_norm*100, round(R.T_outRaw/8), tempSrcShort(), coeffTag())};
         D(18,:) = {'⑱ 状态标志', sprintf('flagADC=%d, overRange=%d', R.flagADC, R.overRange), '—', '1 表示 ADC 超 0..32767 / 输出超 100%FS(16352)'};
-        for k = 1:size(D,1)
-            D{k,1} = wrapCell(D{k,1}, RES_FIX(1)-12);
-            D{k,2} = wrapCell(D{k,2}, RES_FIX(2)-12);
-            D{k,3} = wrapCell(D{k,3}, RES_FIX(3)-12);
-            D{k,4} = wrapCell(D{k,4}, RES_DESC_W-12);
-        end
         resultTbl.Data = D;
+        applyResStyles([8 9 12], [1 3 4 5], [2 6 7 10 11 13 14 15 16 17 18]);
 
         if ~isempty(simFB_raw)
-            lblNet.Text = sprintf('实读: FB_raw %d − FB_AZ(0x04) %d = %d  →  p=%.6f, ΔV=%.2f mV', R.FB_raw, R.FB_AZ, R.FB_diff, R.p, R.Vin_mV);
+            lblNet.Text = sprintf('实读: FB_raw %d − FB_AZ(0x04) %d = %d  →  p=%.6f, ΔV=%.4f mV', R.FB_raw, R.FB_AZ, R.FB_diff, R.p, R.Vin_mV);
         else
             lblNet.Text = sprintf('手动 ΔV: FB_raw %d − FB_AZ %d = %d（FB_AZ=0）→  p=%.6f', R.FB_raw, R.FB_AZ, R.FB_diff, R.p);
         end
 
-        lblOP.Text  = sprintf('FB OP = %d', R.FB_OP);
+        lblOP.Text  = sprintf('差分电压 ΔV = %.4f mV', R.Vin_mV);
         lblFC1.Text = sprintf('SENT FC1 = %d LSB', R.FC1);
+        if isfinite(R.FC2)
+            lblFC2.Text = sprintf('SENT FC2 = %d LSB', R.FC2);
+        else
+            lblFC2.Text = 'SENT FC2 = — LSB';
+        end
 
         % 若当前 RAM 表是离线仿真来源, 自动同步刷新解读
         if isempty(hw) && ~isempty(cache.ram)
@@ -2315,6 +3467,39 @@ end
 end
 
 % ======================= 局部工具函数 =======================
+function applyLightTheme(c)
+%APPLYLIGHTTHEME  v3.1: 强制整个 uifigure 为白色/浅色主题
+%   MATLAB 深色桌面主题会使未显式设色的 uigridlayout / uitab / uitable / uitextarea
+%   变成深灰黑底。这里递归统一设置容器与显示控件为白色，保留蓝/绿/橙强调按钮。
+if isa(c, 'matlab.ui.Figure')
+    c.Color = [1 1 1];
+elseif isa(c, 'matlab.ui.container.GridLayout') || isa(c, 'matlab.ui.container.Tab') || ...
+       isa(c, 'matlab.ui.container.Panel') || isa(c, 'matlab.ui.container.TabGroup')
+    try, c.BackgroundColor = [1 1 1]; catch, end
+    try, c.ForegroundColor = [0.12 0.25 0.45]; catch, end
+elseif isa(c, 'matlab.ui.control.Table')
+    c.BackgroundColor = [1 1 1];
+    c.ForegroundColor = [0.10 0.12 0.16];
+elseif isa(c, 'matlab.ui.control.TextArea') || isa(c, 'matlab.ui.control.EditField') || ...
+       isa(c, 'matlab.ui.control.DropDown')
+    try, c.BackgroundColor = [1 1 1]; catch, end
+    try, c.FontColor = [0.12 0.15 0.20]; catch, end
+elseif isa(c, 'matlab.ui.control.Button')
+    try
+        bg = double(c.BackgroundColor);
+        if max(bg) - min(bg) < 0.06 && mean(bg) > 0.80   % 未设强调色的默认按钮
+            c.BackgroundColor = [0.94 0.96 0.99];
+            c.FontColor = [0.12 0.20 0.35];
+        end
+    catch
+    end
+end
+try, ch = c.Children; catch, ch = []; end
+for k = 1:numel(ch)
+    applyLightTheme(ch(k));
+end
+end
+
 function v = signed16(u)
 u = mod(round(double(u)), 65536);
 v = u - 65536.*(u >= 32768);
@@ -2381,14 +3566,16 @@ sprintf('【ZSSC4169D-14 ECAS 3.5M 信号链模型 & 实板调试台  %s】', V.
 sprintf('版本日期: %s   日志: <程序目录>/logs/zssc4169_ecas_*.log', V.date), ...
 '', ...
 '一、离线仿真 (无需硬件)', ...
-'  1) 在左侧输入 桥路差分电压 ΔV (mV) 与 温度 T_raw (或 °C)，点击"计算 / 刷新"。', ...
+'  1) 在"输入 / 计算链"页选择计算对象并点"从配置文件导入 / 从 INI 导入 / 从实物导入 / 自行输入"，', ...
+'     再编辑 桥路差分电压 ΔV (mV) 与 温度 T_raw (或 °C)；任何输入改动都会自动重算，无需点计算按钮。', ...
 '  1b) 温度补偿源必须选择: "外部温度 0x03 (外部二极管)" 或 "芯片内部 0x02 (PTAT)"。', ...
 '      · 外部: T_raw=0x03 (T_ext raw) 经 ExtT 多项式 → T=0x25 (T_ext)，t=0x28/2^15 用于补偿；', ...
 '      · 片内: T_raw=0x02 (T_int raw) 经 IcT  多项式 → T=0x23 (T_int)。', ...
 '      · 本板 NVM 0x16F CondTempSource 低9位=0x030(外部温度传感器) 且 0x28=0x25，实际用外部二极管补偿，默认选外部。', ...
 '      · 两处 ADC 原始值本来就不同 (0x02 片内 ~15850, 0x03 外部 ~19244)；不能拿 0x02 的 raw 去套外部系数或反之。', ...
 '      · 已连接并解码实板 Data0 后, 离线换算自动改用实板系数 (未连接时用 XML 系数)。', ...
-'  2) 结果表逐项列出 ①~⑱ 的全部中间变量及公式（含 ④ FB_AZ 与 ⑤ FB_raw−FB_AZ 净计数）；顶部大字显示 FB OP 与 SENT FC1 (LSB)。', ...
+'  2) 结果表逐项列出 ①~⑱ 的全部中间变量及公式（含 ④ FB_AZ 与 ⑤ FB_raw−FB_AZ 净计数）；顶部大字显示 差分电压 ΔV (mV)、SENT FC1 与 SENT FC2 (LSB)。', ...
+'     数值列按来源着色: 偏黄=固定校准/配置参数, 绿=实时变动/ADC 原始值, 偏灰=计算得出的值。', ...
 '  3) 修改 aPGA / rsADC 可模拟不同 Meas 页配置 (默认取自 XML Meas 0x207=0x8640: 9HEX→25.0, 0HEX→0.0625)。', ...
 '  3b) 左侧 ΔV 与 p 均扣除 0x04 自动归零: 净计数=FB_raw−FB_AZ (行⑤), ΔV=adc2mv(净计数), p=净计数/2^15; 从芯片读入后行③④⑤ 直接显示实读 0x01 / 0x04 及差值。', ...
 '', ...
@@ -2409,8 +3596,10 @@ sprintf('版本日期: %s   日志: <程序目录>/logs/zssc4169_ecas_*.log', V.
 '      Out1 页 0x000~0x03F 已按配置描述手册 Table 23 全量注释 (SDM ID/数据槽/FC 输出/CRC)。', ...
 '', ...
 '三、读取芯片 RAM / NVM (v1.0 新增)', ...
-'  1) 点击顶部"连接芯片" (默认 COM3, SSC-CB 19200 8N1)。连接成功显示 产品码 0x69D3、NVM ID、IC 状态。', ...
-'  2) "RAM 输出内存"页: 先发测量触发序列 (1B ffff → 0B 0080 → 0E 0001×3)，再读 Output Memory 0x00~0x7F。', ...
+'  1) 顶部 COM 口为下拉框: 启动时自动扫描本机可用串口 (默认 COM3), 连接失败/断开时重新扫描; 所选项随"保存 GUI 设置"写入本地。', ...
+'     点击"连接芯片" (SSC-CB 19200 8N1)。连接成功显示 产品码 0x69D3、NVM ID、IC 状态。', ...
+'  2) "RAM 输出内存"页: "读取产品"= 先发测量触发序列 (1B ffff → 0B 0080 → 0E 0001×3) 再读芯片 Output Memory 0x00~0x7F (未连接时用离线仿真);', ...
+'     "读取配置文件"= 读取顶部所选配置文件的 Out0/Out1 出厂值, 填入表中"配置文件默认"列 (与顶部"读取配置文件"等效)。', ...
 '  3) "NVM / Shadow 配置页"页: 先选区域 (NVM 配置区 / Shadow RAM 配置区)，再选页。', ...
 '     · "读取当前页"：只读当前选中的 1 页 (64 字)，约 1 秒。', ...
 '     · "读取全部 NVM (16页)"：依次读 0x000~0x3C0 共 16 页 (0x280 仅前 16 字, 遇 NACK 自动停止该页)，', ...
@@ -2467,9 +3656,10 @@ sprintf('版本日期: %s   日志: <程序目录>/logs/zssc4169_ecas_*.log', V.
 '  线性: out = C0 + C1·Z + C2·Z² + C3·Z³', ...
 '  输出: FB OP (0x11) = out·2^15 ; br1_norm (0x2A) = min(FB_OP, 16352)', ...
 '        SENT FC1 (0x7A) = FB_OP >> 2 (0..4088) ; 物理压力 = out×100 bar', ...
-'  温度: out = C0 + C1·t + C2·t² ; °C = out×100  (IcT 与 ExtT 同形式; t = traw/2^15)', ...
+'  温度: out = C0 + C1·t + C2·t² = sentCnt/4096 (归一化百分比/100, 非 °C/100; t = traw/2^15)', ...
+'        °C 按手册 §4.2.1 Eq.8 反算: -73.025 + (sentCnt-1)·510.875/4087, sentCnt = out·4096 = 0x23/0x25/8', ...
 '        片内 0x02→IcT→0x23(T_int)；外部 0x03→ExtT→0x25(T_ext)；0x28=T_int 或 T_ext (CondTempSource 选择)', ...
-'        模型: T_comp(0x28) = round(T_C/100·2^15) = 0x25/0x23 计数, 压力补偿用 t = T_comp/2^15', ...
+'        模型: T_comp(0x28) = round(out·2^15) = 0x25/0x23 计数, 压力补偿用 t = T_comp/2^15', ...
 '', ...
 '八、ECAS 3.5M 系数 (XML <Coefficients> cVal/weight 解码, 已用标定数据回代验证)', ...
 '  FB primary : [-0.01372242, 1.0, 0.01372242, 0]', ...
@@ -2479,7 +3669,8 @@ sprintf('版本日期: %s   日志: <程序目录>/logs/zssc4169_ecas_*.log', V.
 '  Ext Temp   : [0.73568726, -0.80105591, -0.22027588]', ...
 '', ...
 '九、文件', ...
-'  zssc4169_ecas_version.m      版本信息 v3.0', ...
+'  zssc4169_ecas_version.m      版本信息 v3.2', ...
+'  zssc4169_ecas_hbref.m        半桥参考电压 Table 3 解码 (v3.1 新增)', ...
 '  zssc4169_ecas_xmlcfg.m       ECAS 产品 XML 解析 (v2.0 新增)', ...
 '  zssc4169_ecas_log.m          运行日志 (文件/缓存/命令窗口)', ...
 '  zssc4169_ecas_config.m       配置/系数', ...
@@ -2511,6 +3702,37 @@ sprintf('版本日期: %s   日志: <程序目录>/logs/zssc4169_ecas_*.log', V.
 '     每框单列 PGA 增益与量程平移 (含中间寄存器整字与中间值), 原始 mV / 电压 / °C,', ...
 '     以及逐配置项的 "项目 | 地址 | 配置文件值 | 产品值 | 中间值" 五列; 该页可单独"清零本页"。', ...
 '  5) 校准页的"读取配置文件"与"读取产品"是两个独立按钮, 两列数据来源互不干扰。', ...
+'', ...
+'十一、v3.1 新增与修正', ...
+'  1) RAM 输出内存 0x00~0x3F 按手册 §3.1/Table 23 为 signed 16-bit (sint16 补码), 值(dec) 显示有符号数:', ...
+'     0xFFFE = -2 (旧版错显 65534); 0x40~0x7F SENT/SDM 保持无符号。同类问题在实板对比/报告脚本一并修正。', ...
+'  2) 界面改为白色/浅色主题; 连接芯片端口不再自动清零已有读数, 需清空请手动点"清零 (清空读数)"。', ...
+'  3) RAM 输出内存 / NVM-Shadow 配置页 / 校准页均支持点击任意行展开寄存器完整解读;', ...
+'     "跳转到对应地址页"按 Table 23 映射在 RAM 0x45/0x48~0x76 与 NVM/Shadow 0x005/0x008~0x036 间自动切换。', ...
+'  4) 半桥完整解析: ΔV_hb、VADC_IN、FC2、共模 Zbrscm; NVM/Shadow 0x205/0x206/0x221/0x223/0x224/0x249 位域解读。', ...
+'  5) 半桥参考电压: NVM/Shadow 0x249 AfedacSet3 (bits12:10 RngSel, 9:5 N, 4:0 P) 按 Table 3 查得', ...
+'     0x1DEF → 49.90% 桥路供电 → VAFEDACP = 49.90% × VSENS(5.0V) = 2.4950 V; 校准页半桥子页签已加载此项。', ...
+'', ...
+'十二、v3.2 新增与修正 (输入 / 计算链页)', ...
+'  1) 顶部新增参数来源栏: "从配置文件导入"(XML) / "从 INI 导入" / "从实物导入"(COM 芯片) / "自行输入"(直接编辑),', ...
+'     状态标签显示当前参数来源; 全桥取 0x207(aPGA/rsADC)+0x16F(温度补偿源), 半桥取 0x205(aPGA/rsADC)+0x249(VAFEDACP/占比)。', ...
+'     "从配置文件导入"/"从 INI 导入"/"从实物导入"一次同时加载全桥与半桥两套参数 (实物导入还同时填入全桥 0x01/0x04/温度', ...
+'     与半桥 0x00/0x0F/0x0E 两套 raw), 切换"计算对象"后无需再次导入。', ...
+'  2) 新增本页"清零本页"按钮: 只将本页输入框清空、结果表数值列置 0 (变量名与公式说明等描述保留), 不影响 RAM/NVM/校准页与其它页签;', ...
+'     顶部"清零 (清空读数)"对本页的作用与"清零本页"一致 (同样保留变量名与公式/说明列);', ...
+'     输入框支持留空, 留空时不参与计算。', ...
+'  3) 新增"计算对象"下拉: 全桥 BR1 压力 / 半桥 FS_BRSCM 正/负电压; 半桥模式输入 0x00(正 raw)/0x0F(负 raw)/0x0E(归零)、', ...
+'     aPGA/rsADC(0x205)、VAFEDACP(0x249)、VSENS, 输出半桥正电压 VBRP−VBOT 与半桥负电压 VBRN−VBOT (均相对底部 BOT),', ...
+'     以及 ΔV_hb=VBRP−VBRN、共模 (VBRP+VBRN)/2、Zbrscm=(0x00−0x0F)/2。', ...
+'     公式: Z_hbrs_p=2^15[(VBRP−VAFEDACP)/VSENS·aPGA+rsADC] ⇒ VBRP=VAFEDACP+((p_hb−rsADC)/aPGA)·VSENS;', ...
+'           Z_hbrs_n=2^15[(VAFEDACP−VBRN)/VSENS·aPGA+rsADC] ⇒ VBRN=VAFEDACP−((n_hb−rsADC)/aPGA)·VSENS;', ...
+'           p_hb=(0x00−0x0E)/2^15, n_hb=(0x0F−0x0E)/2^15。', ...
+'  4) 去掉"计算 / 刷新"、"恢复默认输入"、"按 °C 反算 T_raw"三个重复按钮; 顶部大字改为', ...
+'     [差分电压 ΔV (mV, 4 位小数) | SENT FC1 | SENT FC2], 半桥模式为 [VBRP−VBOT | VBRN−VBOT | ΔV_hb (mV, 4 位小数)]。', ...
+'     SENT FC2 由模型半桥通道 (HB_raw=0x00, HB_AZ=0x0E) 算出; 结果表数值列与输入框按来源配色:', ...
+'     偏黄=固定校准/配置参数, 绿=实时变动/ADC 原始值, 偏灰=计算得出的值。', ...
+'  5) 输入/计算链页改为单行完整显示: 加宽标签与变量列, 取消单元格折行; 其它页签列宽按全宽重算;', ...
+'     "从芯片读全桥 raw"/"从芯片读半桥 raw"按钮改为紧凑宽度。', ...
 };
 end
 
