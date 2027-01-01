@@ -27,7 +27,7 @@ Renesas ZSSC4169D-14 (ECAS 3.5M) 的 MATLAB 信号链建模 + 真板调试 GUI�
 
 ```
 src/     MATLAB 源码 (31 个 .m)
-exe/     Windows 独立程序 ZSSC4169_ECAS_v3.exe (v3.2) + 说明
+exe/     Windows 独立程序 ZSSC4169_ECAS_v3.2.exe (v3.2) + 说明
 docs/    VERSION_LOG.md、真板校准核验.txt、gui_settings.json
 ```
 
@@ -35,7 +35,7 @@ docs/    VERSION_LOG.md、真板校准核验.txt、gui_settings.json
 
 1. 安装 **MATLAB Runtime R2025b**（否则 exe 无法启动）
    - 下载：https://www.mathworks.com/products/compiler/mcr/index.html
-2. 直接运行 `exe/ZSSC4169_ECAS_v3.exe`
+2. 直接运行 `exe/ZSSC4169_ECAS_v3.2.exe`
 3. 顶部下拉框选择 COM 口（默认 COM3），点「连接芯片」；连上后显示产品码 / NVM ID
 
 配置文件路径写死为本机 D 盘 ECAS 目录（`zssc4169_ecas_gui.m` 中的 `cfgRoot`），
@@ -53,8 +53,11 @@ zssc4169_ecas_gui
 ## 重新打包 EXE
 
 ```matlab
-mcc -e -N zssc4169_ecas_gui -d exe -o ZSSC4169_ECAS_v3
+mcc -e -N zssc4169_ecas_gui -d exe -o ZSSC4169_ECAS_v32
 ```
+
+> mcc 的 `-o` 输出名不允许小数点，打包后把 `ZSSC4169_ECAS_v32.exe` 重命名为 `ZSSC4169_ECAS_v3.2.exe` 即可。
+> 界面固定浅色主题（`Theme=light`），独立 EXE 在 Windows 深色模式下也会清除深色标题栏。
 
 ## 版本
 
