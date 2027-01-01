@@ -63,6 +63,11 @@ switch it.kind
         D.midNum = rs; D.midUnit = '×VSENS';
         D.mid = sprintf('量程码 %dHEX → rsADC %.4f (中间值 rsADC=%.4f)', code, rs, rs);
         D.midShort = sprintf('%.4f', rs);
+    case 'hbref'
+        R = zssc4169_ecas_hbref(v, cfg.adc.vsens_V);
+        D.midNum = R.vRef; D.midUnit = 'V';
+        D.mid = R.note;
+        D.midShort = sprintf('%.2f%% → %.3f V', R.pct, R.vRef);
     case 'muxBr'
         code = bitand(bitshift(v, -it.lo), 2^(it.hi-it.lo+1)-1);
         D.midNum = code;
