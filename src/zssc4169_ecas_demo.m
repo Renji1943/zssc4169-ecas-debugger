@@ -44,7 +44,7 @@ fprintf('\n');
 
 % ---------- 3. 全链演示 ----------------------------------------------
 fprintf('[3] 全链演示 (mV -> ADC -> 中间变量 -> FB OP -> SENT FC1)\n');
-fprintf('    输入: dV = 32.818 mV, Temp_C = 25 (T_raw ~ 20143, T_comp(0x28) = 8192, t = 0.25)\n');
+fprintf('    输入: dV = 32.818 mV, Temp_C = 25 (T_raw ~ 20143, T_comp(0x28) ≈ 6282, t ≈ 0.1917, SENT 温标)\n');
 R = zssc4169_ecas_model('Vin_mV', 32.818, 'Temp_C', 25, 'Config', cfg);
 fprintf('    VIN*PGA            : %.4f V\n', R.VADC_IN);
 fprintf('    FB_raw = 2^15[(VIN/VSENS)*aPGA+rsADC] = %.2f -> %d\n', R.FB_raw_float, R.FB_raw);
