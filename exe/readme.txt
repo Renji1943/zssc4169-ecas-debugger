@@ -1,4 +1,4 @@
-ZSSC4169_ECAS_v3 Executable
+ZSSC4169_ECAS_v3.2 Executable
 
 1. Prerequisites for Deployment 
 
@@ -24,7 +24,7 @@ in the MathWorks Documentation Center.
 
 Files to Package for Standalone 
 ================================
--ZSSC4169_ECAS_v3.exe
+-ZSSC4169_ECAS_v3.2.exe
 -MCRInstaller.exe 
     Note: if end users are unable to download the MATLAB Runtime using the
     instructions in the previous section, include it when building your 
