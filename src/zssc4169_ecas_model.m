@@ -22,7 +22,7 @@ function R = zssc4169_ecas_model(varargin)
 %                                'int' = 片内温度 (0x02 -> IcT  -> 0x23, 默认, 兼容旧调用)
 %     'Temp_C'  温度 (°C)                    -> 按所选通道反解 T_raw (T_raw 优先)
 %     'T_compRaw' 补偿温度计数 (0x28, 调理后温度 out*2^15) -> 直接作 t 的分子
-%               (标定回代时用, 优先于由 T_C 推导的默认值; 留空则 T_comp = round(T_C/100*2^15))
+%               (标定回代时用, 优先于由 T_C 推导的默认值; 留空则 T_comp = round(T_outRaw))
 %     'Config'  zssc4169_ecas_config() 结构 (可改 aPGA/rsADC 后传入)
 %
 %   输出 R 的字段 (完整数据链, 每一步都可画在 GUI 上):
@@ -36,9 +36,9 @@ function R = zssc4169_ecas_model(varargin)
 %     --- 温度 ---
 %     R.T_raw      温度 ADC 原始值 traw (0x02 片内 PTAT / 0x03 外部 T_EXT1, 表23)
 %     R.TempSource 温度通道 'ext'|'int' (本次计算所用补偿温度源)
-%     R.T_C        温度 (°C) = poly(所选通道, traw/2^15)*100  (ext->ExtT, int->IcT)
-%     R.T_compRaw  温度补偿计数 (0x28) = round(T_C/100*2^15) ~= 0x25(ext)/0x23(int) 调理后温度
-%     R.t          T_compRaw / 2^15  (温度补偿变量, 约 = T_C/100)
+%     R.T_C        温度 (°C) = SENT 温标反算 poly(所选通道, traw/2^15)  (ext->ExtT, int->IcT)
+%     R.T_compRaw  温度补偿计数 (0x28) = round(T_outRaw) = 0x25(ext)/0x23(int) 调理后温度
+%     R.t          T_compRaw / 2^15  (温度补偿变量 = SENT 归一化百分比/100, 不是 T_C/100)
 %     R.T_outRaw   温度调理输出计数 (0x23 片内 / 0x25 外部) = out*2^15
 %     --- 温度补偿 ---
 %     R.offset     Offset(t) = O0 + O1*t + O2*t^2
@@ -59,10 +59,10 @@ function R = zssc4169_ecas_model(varargin)
 %     VIN            = 桥路差分电压 (V)
 %     FB_raw         = 2^15 * [ (VIN/VSENS)*aPGA + rsADC ]       (VSENS=5V, aPGA=25.0, rsADC=0.0625)
 %     p = (FB_raw - FB_AZ)/2^15   (FB_AZ=0x04 全桥自动归零; 真实 ΔV 由 p 反推: adc2mv(FB_raw-FB_AZ))
-%     温度链: traw(0x03 外部 / 0x02 片内) -> T_C = poly(ExtT/IcT)*100
-%             -> T_comp(0x28) = round(T_C/100*2^15) (芯片由 NVM 0x16F CondTempSource 选择通道:
+%     温度链: traw(0x03 外部 / 0x02 片内) -> out=poly(ExtT/IcT) -> T_C 按 SENT 温标 Eq.8 反算
+%             -> T_comp(0x28) = round(out*2^15) (芯片由 NVM 0x16F CondTempSource 选择通道:
 %                0x2E=片内 PTAT -> 0x23 ; 0x30=外部温度传感器 -> 0x25)
-%     t = T_comp/2^15 ~= T_C/100   (注意: t 不是原始 raw/2^15)
+%     t = T_comp/2^15 = sentCnt/4096 (SENT 归一化百分比/100, 不是 T_C/100, 也不是原始 raw/2^15)
 %     Offset(t)      = O0 + O1*t + O2*t^2
 %     Gain(t)        = G0 + G1*t + G2*t^2
 %     Y              = (p + Offset)/Gain,   Z = Y/2
@@ -142,7 +142,7 @@ p = (FBraw - double(o.FB_AZ)) ./ 2^nb;
 % ---------------- 温度通道调理 ----------------
 [Tnorm, T_C, T_outRaw] = zssc4169_ecas_temp(Tra, tch, nb);
 if isempty(o.T_compRaw)
-    Tcomp = round(T_C ./ 100 .* 2^nb);      % 0x28 = 调理后温度计数 (0x25/0x23 同量纲)
+    Tcomp = round(T_outRaw);                % 0x28 = 调理后温度计数 (0x25/0x23 同量纲)
 else
     Tcomp = double(o.T_compRaw);
 end
