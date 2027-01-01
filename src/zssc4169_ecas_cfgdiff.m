@@ -40,11 +40,12 @@ try
     fprintf(rep, '===== 真板 (%s) 与 ECAS 配置文件默认值逐字比对 =====\n', portName);
     fprintf(rep, '生成时间: %s\n', datestr(now, 'yyyy-mm-dd HH:MM:SS'));
     fprintf(rep, '产品码 = %s   NVM ID = %s\n\n', num2str(hw.productCode()), num2str(hw.nvmId()));
-    fprintf(rep, '--- RAM 输出内存关键值 (实测) ---\n');
+    fprintf(rep, '--- RAM 输出内存关键值 (实测, 0x00~0x3F 为 sint16 补码; 0x7A 无符号) ---\n');
+    s16 = @(x) mod(double(x)+32768,65536) - 32768;
     fprintf(rep, '  0x01 FB_raw=%d   0x02 PTAT=%d   0x03 T_ext_raw=%d   0x04 FB_AZ=%d   0x0E HB_AZ=%d\n', ...
-        ram(0x02), ram(0x03), ram(0x04), ram(0x05), ram(0x0F));
+        s16(ram(0x02)), s16(ram(0x03)), s16(ram(0x04)), s16(ram(0x05)), s16(ram(0x0F)));
     fprintf(rep, '  0x11 FB_OP=%d   0x23 T_int=%d   0x25 T_ext=%d   0x28 br1_T_comp=%d   0x7A FC1=%d\n\n', ...
-        ram(0x12), ram(0x24), ram(0x26), ram(0x29), ram(0x7B));
+        s16(ram(0x12)), s16(ram(0x24)), s16(ram(0x26)), s16(ram(0x29)), ram(0x7B));
 
     bases = 0:64:960;
     nvm = nan(1024,1);
